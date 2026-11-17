@@ -1,59 +1,120 @@
-# Statecraft — notes for Claude
+# Deterrence Era — notes for Claude
 
-Read this before changing anything. Read `docs/ARCHITECTURE.md` for the reasoning
-behind these rules.
+Read this before changing anything. `docs/GDD.md` explains what each mechanic is for.
 
 ## What this project is
 
-A modern-era RTS built on Age of Empires' structure, where the differentiators
-are an **economy with real supply chains and a live commodity market** and
-**espionage as the core mechanic**. Unity 6000.4.1f1, URP, C#.
+A territory-war game with **OpenFront.io's mechanics** in a hard-sci-fi setting:
+five civilisations fight over a tile map with troops, gold and missiles until one
+holds 80% of the land. Unity 6000.4.1f1, URP, C#. It replaced the earlier
+**Statecraft** RTS in this repo on 2026-11-17; Statecraft's source is archived in
+`Backups/statecraft-src-2026-11-17/` and `Backups/pre-deterrence-era-2026-11-17.tar.gz`.
+The clock, the feed, the sound and the whole 16-bit UI kit were carried over.
 
 ## Hard rules
 
-1. **Simulation logic goes in a `SimClock.OnTick` handler, never in `Update()`.**
-   Rates are per second. `Update()` is only for movement and input.
-2. **All balance numbers live in `Assets/Scripts/Data/Content.cs`.** Never
-   hardcode a cost, rate or probability anywhere else.
-3. **Never call `FindObjectsByType` in per-tick code.** Ask `FactionRegistry`.
-4. **The world is built from code** (`MatchBootstrap`, `Spawner`). Do not
-   introduce a dependency on a saved `.scene` file or on prefabs.
-5. **`Faction` holds state, systems mutate it.** Do not put world-mutating logic
-   on `Faction`.
-6. **Bonuses are plain named multipliers.** No hidden or conditional rules — a
-   player must be able to reason about why they lost.
+1. **The simulation is plain C# in `Assets/Scripts/Sim` and must never reference
+   `UnityEngine`.** That is what lets it compile and run under Mono for balance
+   tests. Unity talks to it only through `Core/Match.cs` (ticks, events) and the
+   UI (reads `World`, calls the order methods).
+2. **Simulation logic runs in a SimClock tick handler, never in `Update()`.**
+   `Match.Build` subscribes each system with an explicit `TickOrder`.
+   `Update()`/`OnGUI()` are for drawing, camera and input only.
+3. **Every balance number lives in `Sim/Content.cs`** (`Rules` for tuning, the
+   defs for civs, maps, structures, missiles). Never hardcode one elsewhere; the
+   help screen and HUD read them from there.
+4. **The world is built from code.** No prefabs, no art assets, no dependency on
+   a saved scene. `MatchBootstrap.AutoBoot` makes any scene work.
+5. **`World` holds state, systems mutate it.** Tiles change hands only through
+   `World.SetOwner` (it maintains tile counts, centroids, border sets and the
+   view's dirty list).
+6. **Bonuses are plain named multipliers.** One per civilisation, one per map,
+   shown on the setup screen. No hidden or conditional rules.
+7. **Player and AI use the same orders** (`CombatSystem.Launch`,
+   `TransportSystem.Launch`, `StructureSystem.Build`, `MissileSystem.Launch`,
+   `DiplomacySystem.Request/Break/Donate`). Each returns `null` on success or the
+   reason as a string; `BuildError` / `LaunchError` give the reason without acting.
+8. **HUD buttons never change state mid-GUI-pass.** Wrap actions in `Do(...)`.
 
 ## Style
 
-Matches the author's existing Unity work: `// ── Section ─────` separators, XML
-doc comments on every public type explaining *why* the thing exists, aligned
-field declarations, `[Header]` groupings, `Debug.Log` with a `[Tag]` prefix.
-
-Unlike the earlier Shadow Moses project, this one **does use namespaces**
-(`Statecraft.*`) — at this file count they prevent collisions with Asset Store
-imports.
+`// ── Section ─────` separators, XML doc comments on every public type explaining
+*why* it exists, aligned field declarations, `Debug.Log` with a `[Deterrence]`
+prefix. Namespaces: `Deterrence.Sim`, `Deterrence.Core`, `Deterrence.UI`,
+`Deterrence.EditorTools`.
 
 ## Verifying a change without opening Unity
 
-The scripts type-check against a stub of the UnityEngine API (MonoBehaviour,
-GameObject, Vector3, Mathf, GUI/GUILayout, and so on). Rebuild that stub and run
-`mcs -target:library` over `Assets/Scripts` to catch type errors before Unity
-opens. It has already caught real mistakes; it is worth maintaining.
+The sim alone, with any test harness that has a `Main`:
+
+```
+mcs -out:simtest.exe Assets/Scripts/Sim/*.cs YourTest.cs && mono simtest.exe
+```
+
+Run all-AI matches by setting `AISystem.Autopilot = true` and calling
+`Simulation.Step(world)` in a loop (10 ticks = 1 second).
+
+Everything, against the REAL engine reference assemblies:
+
+```
+U="<Unity>/Editor/Data/Managed/UnityEngine"; N="<Unity>/Editor/Data/NetStandard/ref/2.1.0/netstandard.dll"
+mcs -nostdlib -target:library -r:$N -r:$U/UnityEngine.CoreModule.dll -r:$U/UnityEngine.IMGUIModule.dll \
+    -r:$U/UnityEngine.PhysicsModule.dll -r:$U/UnityEngine.InputLegacyModule.dll -r:$U/UnityEngine.AudioModule.dll \
+    -r:$U/UnityEngine.TextRenderingModule.dll -r:$U/UnityEngine.SharedInternalsModule.dll <runtime .cs files>
+```
+
+Then compile `Editor/` with `-define:UNITY_EDITOR -r:$U/UnityEditor.CoreModule.dll`.
+mcs lacks C# 7 local functions, so avoid them.
+
+Reference EVERY `UnityEngine.*Module.dll`, not just the ones the code seems to
+need. Unity does, and that is what surfaces name collisions: `Deterrence.Sim.Terrain`
+is ambiguous with `UnityEngine.Terrain` in any file that imports both, which a
+trimmed reference set hides. `UI/HUD.cs` and `UI/MapView.cs` carry a
+`using Terrain = Deterrence.Sim.Terrain;` alias for exactly that reason — any new
+UI file that touches tile terrain needs the same line.
 
 ## Where things are
 
 | Want to change | File |
 |---|---|
-| Any cost, rate, probability, civ bonus | `Data/Content.cs` |
-| How production works | `Economy/EconomySystem.cs` |
-| How prices move | `Economy/MarketSystem.cs` |
-| Operation odds and effects | `Espionage/EspionageSystem.cs` |
-| How wrong rival numbers are | `Espionage/IntelSystem.cs` |
-| What the AI prioritises | `AI/AIController.cs` — the *order* of the checks is the strategy |
-| The HUD | `UI/HUD.cs` (IMGUI) |
-| What a match starts with | `Core/MatchBootstrap.cs` |
+| Any cost, rate, radius, chance, civ or map bonus | `Sim/Content.cs` |
+| Tesseract spawn chance (36%) | `Rules.TesseractSpawnChance` in `Sim/Content.cs` |
+| Map shapes | `Sim/MapGen.cs` |
+| Growth, troops/workers, gold | `Sim/PopulationSystem.cs` |
+| How attacks advance and what they cost; transports | `Sim/CombatSystem.cs` |
+| Structures, ports and trade | `Sim/StructureSystem.cs` |
+| Missiles, SAMs, blasts, fallout, Tesseract | `Sim/MissileSystem.cs` |
+| Alliances, traitors, donations | `Sim/DiplomacySystem.cs` |
+| What the AI prioritises, victory | `Sim/AISystem.cs` — the *order* of the checks is the strategy |
+| Tick order, sim → feed, end of match | `Core/Match.cs`, `Core/SimClock.cs` |
+| Menu → match → end flow | `Core/GameFlow.cs`, `UI/MenuScreens.cs` |
+| Map drawing, camera, mouse orders | `UI/MapView.cs` |
+| HUD panels, sliders, order menu | `UI/HUD.cs` |
+| Pixel font, text, widgets, palette, icons | `UI/PixelFont.cs`, `PixelText.cs`, `Px.cs`, `HudPaint.cs` |
+
+## Content ids (stable keys; display names are free to change)
+
+| Kind | Ids |
+|---|---|
+| Civilisations | `trisolaris`, `earth`, `centauri`, `pluckers`, `zero` |
+| Maps | `black_domain`, `three_suns`, `pluto` |
+| Structures | `City`, `Port`, `DefensePost`, `MissileSilo`, `SamLauncher` |
+| Missiles | `Nuclear`, `Hydrogen`, `Thermonuclear`, `Mirv`, `Dimensional` (Tesseract only) |
+
+## The UI kit (16-bit look)
+
+1. **Use `Px` widgets, not `GUILayout.Button/Label`.** They measure their text and
+   reserve exactly that much space.
+2. **Never hardcode a text box height.** Measure, or let `Px` do it. Fitted
+   windows use `Px.FittedWindow` + `Px.RecordContent` (one-frame lag).
+3. Call `HudLayout.Begin()` at the top of every OnGUI; draw art through `HudPaint`.
+4. Icons are ASCII art in `HudPaint.IconArt`; glyphs are in `PixelFont.Table`.
+5. GUI depth: menus -10, HUD 10, map 20. The map ignores the mouse when
+   `HudLayout.IsOverHud` or `GameFlow.WorldInputBlocked` says so.
 
 ## Current state
 
-Playable economic sandbox. No combat, no win condition, no art. See
-`docs/ROADMAP.md` — do not start M3 (combat) before M1 (legibility) is done.
+Complete single-player match: title, setup (civ, map, era), spawn pick, play,
+end report. All-AI test matches finish in 11–16 minutes. Not implemented from
+OpenFront: warships, factories and trains, embargoes, team modes, multiplayer,
+save/load. No art assets: everything on screen is generated.

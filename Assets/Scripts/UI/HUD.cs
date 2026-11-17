@@ -1,658 +1,704 @@
 using System.Collections.Generic;
 using UnityEngine;
-using Statecraft.Core;
-using Statecraft.Data;
-using Statecraft.Economy;
-using Statecraft.Entities;
-using Statecraft.Espionage;
-using Statecraft.Factions;
+using Deterrence.Core;
+using Deterrence.Sim;
+// UnityEngine.Terrain and Deterrence.Sim.Terrain collide once UnityEngine is
+// imported; the sim's tile terrain is always what this file means.
+using Terrain = Deterrence.Sim.Terrain;
 
-namespace Statecraft.Player
+namespace Deterrence.UI
 {
     /// <summary>
     /// ── HUD ─────────────────────────────────────────────────────────────
-    /// Top strip     — stockpiles, net rate per second, labour, energy, age, security.
-    /// Left panel    — what is selected and what it can do.
-    /// Right panel   — the four screens that make this game what it is:
-    ///                 MARKET (prices you can move), INTEL (what you think you know),
-    ///                 OPERATIONS (what you can do about it), LOG.
+    /// The in-match interface, in the 16-bit pixel kit (Px / HudPaint / PixelText).
     ///
-    /// The rule this HUD follows: never show the player a number they could not have
-    /// earned. Rival figures come from IntelSystem, complete with a confidence label,
-    /// and they are wrong in proportion to how old they are.
+    ///   top bar      gold, troops, workers, population, land share, clock, speed
+    ///   left panel   the two OpenFront sliders (troops↔workers, attack size),
+    ///                active fronts, diplomacy, arsenal, Tesseract
+    ///   right panel  leaderboard and the feed
+    ///   order menu   right click a tile: build on your land, or attack / launch /
+    ///                negotiate on someone else's
+    ///
+    /// The HUD only reads the World and issues the same orders the AI uses
+    /// (CombatSystem.Launch, StructureSystem.Build, MissileSystem.Launch ...).
+    /// Buttons never change state mid-pass: they queue with Do(...).
     /// </summary>
     public class HUD : MonoBehaviour
     {
-        enum Screen { Market, Intel, Operations, Log }
-        Screen _screen = Screen.Market;
+        public static HUD Instance { get; private set; }
 
-        const float TopBarHeight  = 74f;
-        const float LeftWidth     = 300f;
-        const float RightWidth    = 380f;
+        static World W => Match.Instance != null ? Match.Instance.world : null;
+        static float Wd => HudLayout.Width;
+        static float Ht => HudLayout.Height;
+        static bool Repaint => Event.current.type == EventType.Repaint;
 
-        Vector2 _leftScroll, _rightScroll;
+        // Toast (one line of feedback for an order that could not be carried out)
+        string _toast; float _toastUntil; bool _toastBad;
 
-        // Operations screen selection
-        AgentUnit _opAgent;
-        string    _opId = "steal_data";
-        int       _opTargetId = -1;
+        // Order menu
+        bool    _ctxOpen;
+        int     _ctxTile = -1;
+        Vector2 _ctxPos;
+        Rect    _ctxRect;
+        bool    _ctxOverLand;      // cached: the route search is too heavy to run every GUI pass
+        float   _ctxRouteAt = -10f;
 
-        // Market screen input
-        float _tradeSize = 100f;
+        Vector2 _leftScroll;
 
-        FactionRegistry Reg => FactionRegistry.Instance;
-        Faction Me => Reg != null ? Reg.Local : null;
+        void Awake() { Instance = this; }
+        void OnDestroy() { if (Instance == this) Instance = null; HudLayout.MatchHudVisible = false; HudLayout.ModalVisible = false; }
+
+        // ── Deferred actions ──────────────────────────────────────────────
+        // IMGUI draws the same layout several times per frame (Layout, input,
+        // Repaint). Changing state in the middle makes the passes disagree, so
+        // every button records what it wants and it all runs after the pass.
+
+        readonly List<System.Action> _pending = new List<System.Action>();
+        void Do(System.Action a) { if (a != null) _pending.Add(a); }
+
+        void RunDeferred()
+        {
+            if (_pending.Count == 0) return;
+            var run = new List<System.Action>(_pending);
+            _pending.Clear();
+            for (int i = 0; i < run.Count; i++)
+            {
+                try { run[i](); }
+                catch (System.Exception e) { Debug.LogException(e); }
+            }
+        }
+
+        public void Toast(string text, bool bad = false)
+        {
+            if (string.IsNullOrEmpty(text)) return;
+            _toast = text; _toastBad = bad; _toastUntil = Time.unscaledTime + 2.6f;
+            Sfx.Play(bad ? Sfx.Kind.Failure : Sfx.Kind.Click);
+        }
+
+        /// <summary>Report an order's result: null means it went through.</summary>
+        void Result(string error, string okText = null)
+        {
+            if (error != null) Toast(error, true);
+            else if (okText != null) Toast(okText);
+            else Sfx.Play(Sfx.Kind.Click);
+        }
+
+        public static string Clock(float seconds)
+        {
+            seconds = Mathf.Max(0f, seconds);
+            return $"{Mathf.FloorToInt(seconds / 60f):00}:{Mathf.FloorToInt(seconds % 60f):00}";
+        }
+
+        static Color Col(Rgb c) => new Color(c.r / 255f, c.g / 255f, c.b / 255f, 1f);
+
+        // ── Orders from the map ───────────────────────────────────────────
+
+        /// <summary>Left click: attack whoever owns that tile — over land if we touch them, by transport if not.</summary>
+        public void OnMapLeftClick(int tile)
+        {
+            var w = W; var me = w != null ? w.Human : null;
+            if (me == null || !me.alive || w.phase != Phase.Playing) return;
+            if (_ctxOpen) { _ctxOpen = false; return; }
+            if (!w.IsLand(tile)) return;
+            int owner = w.owner[tile];
+            if (owner == me.id) return;
+            if (w.Allied(me.id, owner)) { Toast("Allied with " + w.P(owner).name + ": right click to break it first", true); return; }
+            Result(AttackTile(w, me, tile));
+        }
+
+        static string AttackTile(World w, Player me, int tile)
+        {
+            int owner = w.owner[tile];
+            return CombatSystem.HasLandRoute(w, me.id, tile)
+                ? CombatSystem.Launch(w, me.id, owner)
+                : TransportSystem.Launch(w, me.id, tile);
+        }
+
+        public void OpenContext(int tile, Vector2 guiPos)
+        {
+            var w = W;
+            if (w == null || w.phase != Phase.Playing || w.Human == null || !w.Human.alive) return;
+            _ctxOpen = true; _ctxTile = tile; _ctxPos = guiPos; _ctxRouteAt = -10f;
+            Sfx.Play(Sfx.Kind.Click);
+        }
+
+        // ── Keys ──────────────────────────────────────────────────────────
+
+        void Update()
+        {
+            var flow = GameFlow.Instance;
+            if (flow == null || flow.state != GameFlow.State.Playing) return;
+            if (Input.GetKeyDown(KeyCode.Escape))
+            {
+                if (_ctxOpen) _ctxOpen = false;
+                else flow.TogglePauseMenu();
+            }
+            if (flow.pauseMenuOpen) return;
+            if (Input.GetKeyDown(KeyCode.F1)) { flow.TogglePauseMenu(); flow.helpOpen = true; }
+            var clock = SimClock.Instance;
+            if (clock != null && Input.GetKeyDown(KeyCode.Space) && !Match.Instance.AwaitingSpawn) clock.paused = !clock.paused;
+        }
+
+        // ── Frame ─────────────────────────────────────────────────────────
 
         void OnGUI()
         {
-            var me = Me;
-            if (me == null) return;
+            var w = W; var flow = GameFlow.Instance;
+            var me = w != null ? w.Human : null;
+            bool show = me != null && flow != null && flow.state != GameFlow.State.Menu;
+            HudLayout.MatchHudVisible = show;
+            HudLayout.ModalVisible = show && _ctxOpen;
+            if (!show) return;
 
-            DrawTopBar(me);
-            DrawLeftPanel(me);
-            DrawRightPanel(me);
-            DrawHints();
+            GUI.depth = 10;
+            HudLayout.Begin();
+
+            // The order menu is drawn last but must see the mouse first.
+            if (_ctxOpen && Event.current.type == EventType.MouseDown && !_ctxRect.Contains(Event.current.mousePosition))
+            {
+                _ctxOpen = false;
+                Event.current.Use();
+            }
+
+            DrawTopBar(w, me);
+            if (w.phase == Phase.Spawn) DrawSpawnPanel(w);
+            else DrawLeftPanel(w, me);
+            DrawRightPanel(w, me);
+            DrawBottom(w, me);
+            if (_ctxOpen) DrawContext(w, me);
+
+            RunDeferred();
         }
 
         // ── Top bar ───────────────────────────────────────────────────────
 
-        void DrawTopBar(Faction me)
+        void DrawTopBar(World w, Player me)
         {
-            var r = new Rect(0f, 0f, UnityEngine.Screen.width, TopBarHeight);
-            HudPaint.Panel(r);
-            GUILayout.BeginArea(new Rect(10f, 6f, UnityEngine.Screen.width - 20f, TopBarHeight - 10f));
+            var r = HudLayout.TopRect;
+            if (Repaint) HudPaint.PixelBox(r, HudPaint.Void, HudPaint.Edge, HudPaint.Alpha(HudPaint.Night2, 0.97f), HudPaint.Alpha(HudPaint.Night, 0.97f), 0, HudPaint.Corners.None);
 
-            GUILayout.BeginHorizontal();
-
-            // Resources
-            for (int i = 0; i < ResourceBundle.AllKinds.Length; i++)
+            float x = 8f;
+            if (Repaint)
             {
-                var k    = ResourceBundle.AllKinds[i];
-                var tint = ResourceBundle.TintOf(k);
-                float amount = me.stock.Get(k);
-                float rate   = me.netPerSecond.Get(k);
+                var col = Col(me.colour);
+                string emblem = me.civ != null ? me.civ.emblem : "land";
+                var es = HudPaint.IconSize(emblem, 2);
+                HudPaint.Icon(new Vector2(x, (r.height - es.y) * 0.5f), emblem, col, 2);
+                x += es.x + 6f;
+                var ns = TextStyle.Strong.Upper().With(HudPaint.Lighten(col, 0.4f));
+                PixelText.Draw(new Vector2(x, 8f), me.name, ns);
+                PixelText.Draw(new Vector2(x, 22f), w.map.displayName, TextStyle.Muted.Upper());
+                x += Mathf.Max(PixelText.Measure(me.name, ns).x, PixelText.Measure(w.map.displayName, TextStyle.Muted.Upper()).x) + 18f;
 
-                GUILayout.BeginVertical(GUILayout.Width(118f));
-                GUILayout.Label(HudPaint.Tinted(ResourceBundle.Label(k), tint), HudPaint.Small);
+                Stat(ref x, "gold", Fmt.Num(me.gold), "+" + Fmt.Num(me.goldPerSecond) + "/s", HudPaint.Gold);
+                Stat(ref x, "troops", Fmt.Num(me.troops), "send " + Mathf.RoundToInt(me.attackRatio * 100f) + "%", HudPaint.Bad);
+                Stat(ref x, "workers", Fmt.Num(me.workers), "earn gold", HudPaint.Cyan);
 
-                string rateText = HudPaint.Tinted(HudPaint.Signed(rate) + "/s",
-                    rate >= 0f ? new Color(0.55f, 0.95f, 0.6f) : new Color(1f, 0.5f, 0.45f));
-                GUILayout.Label($"<b>{amount:0}</b>  {rateText}", HudPaint.Label);
-                GUILayout.EndVertical();
+                // Population against its cap.
+                float pop = (float)(me.Population / System.Math.Max(1.0, me.maxPop));
+                PixelText.Draw(new Vector2(x, 8f), "POP " + Fmt.Num(me.Population) + " / " + Fmt.Num(me.maxPop), TextStyle.Body);
+                HudPaint.Bar(new Rect(x, 23f, 110f, 7f), pop, pop > 0.9f ? HudPaint.Warn : HudPaint.Good, "pop");
+                x += 124f;
+
+                float share = me.tiles / (float)Mathf.Max(1, w.landTiles);
+                Stat(ref x, "land", (share * 100f).ToString("0.0") + "%", "win at " + Mathf.RoundToInt(Rules.WinLandShare * 100f) + "%", HudPaint.Good);
             }
 
-            GUILayout.Space(12f);
-
-            // Labour & housing — the two constraints that actually bite.
-            GUILayout.BeginVertical(GUILayout.Width(150f));
-            float eff = me.LabourEfficiency;
-            var effTint = eff > 0.95f ? new Color(0.55f, 0.95f, 0.6f)
-                        : eff > 0.7f  ? new Color(0.95f, 0.85f, 0.45f)
-                                      : new Color(1f, 0.5f, 0.45f);
-            GUILayout.Label($"Labour {HudPaint.Tinted($"{eff * 100f:0}%", effTint)}", HudPaint.Label);
-            GUILayout.Label($"Pop {me.population}/{me.housingCapacity}   Jobs {me.labourDemand}", HudPaint.Small);
-            GUILayout.EndVertical();
-
-            // Age
-            GUILayout.BeginVertical(GUILayout.Width(210f));
-            GUILayout.Label($"<b>{me.Age.displayName}</b>", HudPaint.Label);
-            if (me.advancingAge)
-            {
-                var bar = GUILayoutUtility.GetRect(190f, 8f);
-                HudPaint.Bar(bar, me.ageProgress, new Color(0.95f, 0.82f, 0.35f));
-            }
-            else
-            {
-                GUILayout.Label(me.Age.flavour, HudPaint.Small);
-            }
-            GUILayout.EndVertical();
-
-            // Security & ops pressure
-            GUILayout.BeginVertical(GUILayout.Width(150f));
-            GUILayout.Label($"Security <b>{me.Security:0}</b>", HudPaint.Label);
-            GUILayout.Label($"Ops against us {me.opsRunAgainstMe}  ·  caught {me.opsCaught}", HudPaint.Small);
-            GUILayout.EndVertical();
-
-            GUILayout.FlexibleSpace();
-
-            // Clock
-            GUILayout.BeginVertical(GUILayout.Width(160f));
+            // Right side: clock, speed, pause, menu.
             var clock = SimClock.Instance;
-            if (clock != null)
+            var st = TextStyle.Body.Bolded().Upper();
+            float bx = Wd - 8f;
+            float bh = 20f, by = (r.height - bh) * 0.5f;
+            bx -= 48f;
+            if (Px.ButtonAt(new Rect(bx, by, 48f, bh), "Menu", st, HudPaint.Magenta, false, PixelFont.Align.Center))
+                Do(() => GameFlow.Instance.TogglePauseMenu());
+            if (clock != null && w.phase == Phase.Playing)
             {
-                int mins = Mathf.FloorToInt(clock.Elapsed / 60f);
-                int secs = Mathf.FloorToInt(clock.Elapsed % 60f);
-                GUILayout.Label($"<b>{mins:00}:{secs:00}</b>   x{clock.speedMultiplier:0.##}", HudPaint.Label);
-                GUILayout.BeginHorizontal();
-                if (GUILayout.Button(clock.paused ? "Play" : "Pause", HudPaint.Button, GUILayout.Width(52f)))
-                    clock.paused = !clock.paused;
-                if (GUILayout.Button("-", HudPaint.Button, GUILayout.Width(24f)))
-                    clock.speedMultiplier = Mathf.Max(0.25f, clock.speedMultiplier - 0.25f);
-                if (GUILayout.Button("+", HudPaint.Button, GUILayout.Width(24f)))
-                    clock.speedMultiplier = Mathf.Min(4f, clock.speedMultiplier + 0.25f);
-                GUILayout.EndHorizontal();
+                bx -= 52f;
+                if (Px.ButtonAt(new Rect(bx, by, 48f, bh), clock.paused ? "Play" : "Pause", st, HudPaint.Warn, clock.paused, PixelFont.Align.Center))
+                    Do(() => clock.paused = !clock.paused);
+                float[] speeds = { 4f, 2f, 1f, 0.5f };
+                string[] names = { "4x", "2x", "1x", ".5x" };
+                for (int i = 0; i < speeds.Length; i++)
+                {
+                    bx -= 30f;
+                    float s = speeds[i];
+                    if (Px.ButtonAt(new Rect(bx, by, 28f, bh), names[i], st, HudPaint.Cyan, Mathf.Approximately(clock.speedMultiplier, s), PixelFont.Align.Center))
+                        Do(() => clock.speedMultiplier = s);
+                }
+                if (Repaint)
+                {
+                    string time = Clock(w.Seconds);
+                    var ts = TextStyle.Number;
+                    var size = PixelText.Measure(time, ts);
+                    PixelText.Draw(new Vector2(bx - size.x - 12f, (r.height - size.y) * 0.5f), time, ts);
+                }
             }
-            GUILayout.EndVertical();
+        }
 
-            GUILayout.EndHorizontal();
+        static void Stat(ref float x, string icon, string value, string sub, Color tint)
+        {
+            var isz = HudPaint.IconSize(icon, 2);
+            HudPaint.Icon(new Vector2(x, 11f), icon, tint, 2);
+            float tx = x + isz.x + 5f;
+            var vs = TextStyle.Strong.With(HudPaint.Lighten(tint, 0.45f));
+            PixelText.Draw(new Vector2(tx, 8f), value, vs);
+            PixelText.Draw(new Vector2(tx, 22f), sub, TextStyle.Muted);
+            x = tx + Mathf.Max(52f, Mathf.Max(PixelText.Measure(value, vs).x, PixelText.Measure(sub, TextStyle.Muted).x)) + 14f;
+        }
+
+        // ── Slider ────────────────────────────────────────────────────────
+
+        /// <summary>A pixel slider: a gauge you can drag. Returns the new value.</summary>
+        static float Slider(float value, float min, float max, Color tint)
+        {
+            var r = Px.Reserve(Px.Width, 12f);
+            int id = GUIUtility.GetControlID(FocusType.Passive);
+            var e = Event.current;
+            float v01 = Mathf.InverseLerp(min, max, value);
+            switch (e.GetTypeForControl(id))
+            {
+                case EventType.MouseDown:
+                    if (r.Contains(e.mousePosition) && e.button == 0) { GUIUtility.hotControl = id; v01 = Mathf.Clamp01((e.mousePosition.x - r.x) / r.width); e.Use(); }
+                    break;
+                case EventType.MouseDrag:
+                    if (GUIUtility.hotControl == id) { v01 = Mathf.Clamp01((e.mousePosition.x - r.x) / r.width); e.Use(); }
+                    break;
+                case EventType.MouseUp:
+                    if (GUIUtility.hotControl == id) { GUIUtility.hotControl = 0; e.Use(); }
+                    break;
+                case EventType.Repaint:
+                    HudPaint.Bar(new Rect(r.x, r.y + 2f, r.width, 8f), v01, tint, null, false);
+                    float kx = r.x + r.width * v01;
+                    HudPaint.Fill(HudPaint.Snap(new Rect(kx - 2f, r.y, 4f, 12f)), HudPaint.Void);
+                    HudPaint.Fill(HudPaint.Snap(new Rect(kx - 1f, r.y + 1f, 2f, 10f)), Color.white);
+                    break;
+            }
+            return Mathf.Lerp(min, max, v01);
+        }
+
+        // ── Left panel ────────────────────────────────────────────────────
+
+        Rect BeginPanel(Rect r)
+        {
+            if (Repaint) HudPaint.Panel(r);
+            var inner = new Rect(r.x + 8f, r.y + 6f, r.width - 16f, r.height - 12f);
+            GUILayout.BeginArea(inner);
+            Px.PushWidth(inner.width);
+            return inner;
+        }
+
+        static void EndPanel()
+        {
+            Px.PopWidth();
             GUILayout.EndArea();
         }
 
-        // ── Left panel: selection ─────────────────────────────────────────
-
-        void DrawLeftPanel(Faction me)
+        void DrawSpawnPanel(World w)
         {
-            var r = new Rect(0f, TopBarHeight, LeftWidth, UnityEngine.Screen.height - TopBarHeight);
-            HudPaint.Panel(r);
-            GUILayout.BeginArea(new Rect(10f, TopBarHeight + 8f, LeftWidth - 20f, UnityEngine.Screen.height - TopBarHeight - 16f));
-            _leftScroll = GUILayout.BeginScrollView(_leftScroll);
-
-            var sel = SelectionController.Instance;
-
-            if (sel != null && sel.IsPlacing)
-            {
-                GUILayout.Label(HudPaint.Tinted("PLACING", new Color(0.4f, 1f, 0.6f)), HudPaint.Header);
-                GUILayout.Label($"{Content.Building(sel.pendingBuildingId)?.displayName}\nLeft click to place, Esc to cancel.\nHold Shift to place several.", HudPaint.Small);
-                GUILayout.Space(8f);
-            }
-
-            if (HudSelection.selectedNode != null)
-            {
-                var n = HudSelection.selectedNode;
-                GUILayout.Label(n.DisplayName, HudPaint.Header);
-                GUILayout.Label(n.StatusLine, HudPaint.Small);
-                var bar = GUILayoutUtility.GetRect(240f, 8f);
-                HudPaint.Bar(bar, n.initialAmount <= 0f ? 0f : n.amountRemaining / n.initialAmount, ResourceBundle.TintOf(n.kind));
-                GUILayout.Space(10f);
-            }
-
-            if (sel != null && sel.selected.Count > 0) DrawSelectionActions(me, sel);
-            else                                       DrawIdleActions(me);
-
-            GUILayout.EndScrollView();
-            GUILayout.EndArea();
+            BeginPanel(new Rect(0f, HudLayout.TopBar, HudLayout.LeftWidth, 210f));
+            Px.Header("Choose your start", HudPaint.Magenta);
+            Px.Label("Click any land tile. The rings show how much room each rival needs: you cannot start inside one.", TextStyle.Body);
+            Px.Space(4f);
+            Px.Label("Rivals marked by name are civilisations. Unnamed dots are small powers: easy early land.", TextStyle.Muted);
+            Px.Space(8f);
+            if (Px.Button("Random start", -1f, TextStyle.Body.Bolded().Upper(), HudPaint.Cyan, false, 0f, PixelFont.Align.Center))
+                Do(() => { Match.Instance.SpawnRandomly(); var h = W.Human; if (h != null && h.spawnTile >= 0 && MapView.Instance != null) MapView.Instance.Focus(h.spawnTile, 7f); });
+            Px.Space(6f);
+            Px.Label(w.map.modifierName + ": " + w.map.modifierText, TextStyle.Muted.With(HudPaint.Warn));
+            EndPanel();
         }
 
-        void DrawSelectionActions(Faction me, SelectionController sel)
+        void DrawLeftPanel(World w, Player me)
         {
-            // Clean out anything that died since last frame.
-            sel.selected.RemoveAll(e => e == null || !e.IsAlive);
-            if (sel.selected.Count == 0) { DrawIdleActions(me); return; }
+            BeginPanel(HudLayout.LeftRect);
+            _leftScroll = Px.BeginScroll(_leftScroll);
+            GUILayout.BeginVertical();
+            var small = TextStyle.Body.Bolded().Upper();
 
-            if (sel.selected.Count > 1)
+            if (!me.alive)
             {
-                GUILayout.Label($"{sel.selected.Count} selected", HudPaint.Header);
-                int workers = 0, agents = 0, others = 0;
-                foreach (var e in sel.selected)
-                {
-                    if (e is WorkerUnit) workers++;
-                    else if (e is AgentUnit) agents++;
-                    else others++;
-                }
-                GUILayout.Label($"{workers} workers · {agents} agents · {others} other", HudPaint.Small);
-                GUILayout.Space(8f);
-            }
-
-            var primary = sel.selected[0];
-            GUILayout.Label(primary.DisplayName, HudPaint.Header);
-            GUILayout.Label(primary.StatusLine, HudPaint.Small);
-
-            var hpBar = GUILayoutUtility.GetRect(240f, 6f);
-            HudPaint.Bar(hpBar, primary.maxHp <= 0f ? 0f : primary.hp / primary.maxHp, new Color(0.85f, 0.35f, 0.35f));
-            GUILayout.Space(8f);
-
-            if (primary.factionId != me.id)
-            {
-                GUILayout.Label("Not yours. You can see it, not command it.", HudPaint.Small);
-                return;
-            }
-
-            if (primary is BuildingEntity b) DrawBuildingActions(me, b);
-            if (primary is WorkerUnit)       DrawBuildMenu(me);
-            if (primary is AgentUnit agent)
-            {
-                GUILayout.Space(6f);
-                if (GUILayout.Button("Send to Operations screen", HudPaint.Button))
-                {
-                    _opAgent = agent;
-                    _screen  = Screen.Operations;
-                }
-            }
-        }
-
-        void DrawBuildingActions(Faction me, BuildingEntity b)
-        {
-            if (b.underConstruction)
-            {
-                var bar = GUILayoutUtility.GetRect(240f, 8f);
-                HudPaint.Bar(bar, b.buildProgress, new Color(0.4f, 0.8f, 1f));
-                return;
-            }
-
-            if (b.HasRecipe)
-            {
-                GUILayout.Label("Conversion", HudPaint.Header);
-                GUILayout.Label(DescribeRecipe(b.def.recipe), HudPaint.Small);
-                var bar = GUILayoutUtility.GetRect(240f, 8f);
-                HudPaint.Bar(bar, b.lastEfficiency, b.IsSabotaged ? new Color(1f, 0.4f, 0.4f) : new Color(0.5f, 0.9f, 0.6f));
-                GUILayout.Label(b.IsSabotaged ? "OFFLINE — sabotage" : $"Running at {b.lastEfficiency * 100f:0}%", HudPaint.Small);
-                GUILayout.Space(8f);
-            }
-
-            if (b.def.trains != null && b.def.trains.Count > 0)
-            {
-                GUILayout.Label("Train", HudPaint.Header);
-                foreach (var unitId in b.def.trains)
-                {
-                    var u = Content.Unit(unitId);
-                    if (u == null) continue;
-                    bool locked = me.ageIndex < u.minAge;
-                    GUI.enabled = !locked;
-                    if (GUILayout.Button($"{u.displayName}   <i>{CostText(u.cost)}</i>" + (locked ? "  (locked)" : ""), HudPaint.Button))
-                        b.TryQueue(unitId);
-                    GUI.enabled = true;
-                }
-
-                if (b.queue.Count > 0)
-                {
-                    GUILayout.Space(4f);
-                    var front = b.queue[0];
-                    GUILayout.Label($"Queue: {b.queue.Count}", HudPaint.Small);
-                    var bar = GUILayoutUtility.GetRect(240f, 8f);
-                    HudPaint.Bar(bar, front.progress, new Color(0.95f, 0.82f, 0.35f));
-                    if (GUILayout.Button("Cancel front (full refund)", HudPaint.Button)) b.CancelFront();
-                }
-                GUILayout.Space(8f);
-            }
-
-            if (b.def.role == BuildingRole.Capitol) DrawAgeAndResearch(me);
-            if (b.def.role == BuildingRole.Academy) DrawResearchList(me);
-            if (b.def.role == BuildingRole.Exchange) DrawTradeRoutes(me);
-        }
-
-        void DrawIdleActions(Faction me)
-        {
-            GUILayout.Label(me.displayName, HudPaint.Header);
-            GUILayout.Label(me.civ != null ? me.civ.doctrine : "", HudPaint.Small);
-            GUILayout.Space(8f);
-            DrawAgeAndResearch(me);
-            GUILayout.Space(8f);
-            DrawBuildMenu(me);
-        }
-
-        void DrawAgeAndResearch(Faction me)
-        {
-            var eco = EconomySystem.Instance;
-            if (eco == null) return;
-
-            GUILayout.Label("Age", HudPaint.Header);
-            if (me.ageIndex >= Content.MaxAge)
-            {
-                GUILayout.Label("Final age reached.", HudPaint.Small);
-            }
-            else if (me.advancingAge)
-            {
-                var bar = GUILayoutUtility.GetRect(240f, 8f);
-                HudPaint.Bar(bar, me.ageProgress, new Color(0.95f, 0.82f, 0.35f));
-                GUILayout.Label($"Advancing to {Content.Age(me.ageIndex + 1).displayName}", HudPaint.Small);
+                Px.Header("Eliminated", HudPaint.Bad);
+                Px.Label("Your civilisation has fallen.", TextStyle.Body);
             }
             else
             {
-                var next = Content.Age(me.ageIndex + 1);
-                string why;
-                bool can = eco.CanAdvanceAge(me, out why);
-                GUI.enabled = can;
-                if (GUILayout.Button($"Advance to {next.displayName}\n<i>{CostText(next.advanceCost)}</i>", HudPaint.Button, GUILayout.Height(36f)))
-                    eco.TryAdvanceAge(me);
-                GUI.enabled = true;
-                if (!can) GUILayout.Label(why, HudPaint.Small);
-            }
+                // The two OpenFront sliders.
+                Px.Header("Population");
+                Px.Label($"Troops {Mathf.RoundToInt(me.troopRatio * 100f)}%  ·  Workers {Mathf.RoundToInt((1f - me.troopRatio) * 100f)}%", TextStyle.Body);
+                me.troopRatio = Slider(me.troopRatio, 0.05f, 0.95f, HudPaint.Bad);
+                Px.Label("More troops: stronger attack and defence. More workers: more gold.", TextStyle.Muted);
+                Px.Space(6f);
+                Px.Label($"Attack with {Mathf.RoundToInt(me.attackRatio * 100f)}%  ·  {Fmt.Num(me.troops * me.attackRatio)} troops", TextStyle.Body);
+                me.attackRatio = Slider(me.attackRatio, 0.05f, 1f, HudPaint.Warn);
 
-            if (!string.IsNullOrEmpty(me.researchingTechId))
-            {
-                GUILayout.Space(4f);
-                GUILayout.Label($"Researching {Content.Tech(me.researchingTechId)?.displayName}", HudPaint.Small);
-                var bar = GUILayoutUtility.GetRect(240f, 8f);
-                HudPaint.Bar(bar, me.researchProgress, new Color(0.55f, 0.95f, 0.6f));
-            }
-        }
-
-        void DrawResearchList(Faction me)
-        {
-            var eco = EconomySystem.Instance;
-            if (eco == null) return;
-
-            GUILayout.Label("Research", HudPaint.Header);
-            foreach (var kv in Content.Techs)
-            {
-                var t = kv.Value;
-                if (me.HasTech(t.id))
+                // Fronts.
+                Px.Header("Fronts", HudPaint.Bad);
+                int rows = 0;
+                for (int i = 0; i < w.attacks.Count; i++)
                 {
-                    GUILayout.Label(HudPaint.Tinted("✓ " + t.displayName, new Color(0.55f, 0.95f, 0.6f)), HudPaint.Small);
-                    continue;
+                    var a = w.attacks[i];
+                    if (a.attacker != me.id) continue;
+                    rows++;
+                    var target = w.P(a.target);
+                    GUILayout.BeginHorizontal();
+                    Px.LabelW("▶ " + (target != null ? target.name : "Unclaimed land") + "  " + Fmt.Num(a.troops), TextStyle.Body.With(a.retreating ? HudPaint.Dim : HudPaint.Ink), Px.Width - 62f);
+                    int id = a.id;
+                    GUI.enabled = !a.retreating;
+                    if (Px.Button("Retreat", 58f, TextStyle.Body, HudPaint.Warn)) Do(() => CombatSystem.Retreat(W, id));
+                    GUI.enabled = true;
+                    GUILayout.EndHorizontal();
+                    Px.Space(2f);
                 }
-                string why;
-                bool can = eco.CanResearch(me, t, out why);
-                GUI.enabled = can;
-                if (GUILayout.Button($"{t.displayName}\n<i>{t.description}</i>\n<i>{CostText(t.cost)}</i>", HudPaint.Button, GUILayout.Height(48f)))
-                    eco.TryResearch(me, t.id);
-                GUI.enabled = true;
-            }
-        }
-
-        void DrawBuildMenu(Faction me)
-        {
-            GUILayout.Label("Build", HudPaint.Header);
-            var sel = SelectionController.Instance;
-
-            foreach (var kv in Content.Buildings)
-            {
-                var d = kv.Value;
-                if (d.role == BuildingRole.Capitol) continue;         // one per player, placed at start
-
-                bool ageLocked = me.ageIndex < d.minAge;
-                bool tooPoor   = !me.CanAfford(d.cost);
-
-                GUI.enabled = !ageLocked;
-                string label = $"{d.displayName}   <i>{CostText(d.cost)}</i>";
-                if (ageLocked) label += $"\n<i>needs {Content.Age(d.minAge).displayName}</i>";
-                else if (tooPoor) label = HudPaint.Tinted(label, new Color(0.9f, 0.6f, 0.55f));
-
-                if (GUILayout.Button(label, HudPaint.Button, GUILayout.Height(ageLocked ? 34f : 24f)))
-                    sel?.BeginPlacement(d.id);
-                GUI.enabled = true;
-            }
-        }
-
-        void DrawTradeRoutes(Faction me)
-        {
-            var routes = TradeRouteSystem.Instance;
-            if (routes == null) return;
-
-            GUILayout.Label($"Trade routes  {routes.UsedSlots(me.id)}/{routes.SlotsFor(me.id)}", HudPaint.Header);
-            GUILayout.Label("A route sells a resource continuously at the market price. Rivals can cut them.", HudPaint.Small);
-
-            foreach (var r in routes.RoutesOf(me.id))
-            {
-                var tint = r.IsDisrupted ? new Color(1f, 0.45f, 0.4f) : ResourceBundle.TintOf(r.export);
-                GUILayout.Label(HudPaint.Tinted(
-                    $"{ResourceBundle.Label(r.export)} · {r.throughputPerSecond * r.efficiency:0.0}/s · earned {r.capitalEarnedTotal:0}"
-                    + (r.IsDisrupted ? $"  DISRUPTED {r.disruptedSeconds:0}s" : ""), tint), HudPaint.Small);
-            }
-
-            GUILayout.Space(4f);
-            if (routes.UsedSlots(me.id) < routes.SlotsFor(me.id))
-            {
-                for (int i = 0; i < ResourceBundle.AllKinds.Length; i++)
+                for (int i = 0; i < w.transports.Count; i++)
                 {
-                    var k = ResourceBundle.AllKinds[i];
-                    if (k == ResourceKind.Capital) continue;
-                    if (GUILayout.Button($"Open route: export {ResourceBundle.Label(k)}", HudPaint.Button))
-                        routes.TryOpenRoute(me, k, 1.5f);
+                    var t = w.transports[i];
+                    if (t.owner != me.id) continue;
+                    rows++;
+                    var target = w.P(t.target);
+                    Px.Label("→ Transport to " + (target != null ? target.name : "unclaimed land") + "  " + Fmt.Num(t.troops), TextStyle.Body.With(HudPaint.Cyan));
+                }
+                for (int i = 0; i < w.attacks.Count; i++)
+                {
+                    var a = w.attacks[i];
+                    if (a.target != me.id) continue;
+                    rows++;
+                    Px.Label("◀ " + w.P(a.attacker).name + " attacks  " + Fmt.Num(a.troops), TextStyle.Body.With(HudPaint.Bad));
+                }
+                if (rows == 0) Px.Label("No active fronts. Left click a neighbour to attack.", TextStyle.Muted);
+
+                // Diplomacy.
+                Px.Header("Diplomacy", HudPaint.Cyan);
+                rows = 0;
+                if (w.IsTraitor(me)) { rows++; Px.Label($"You are a TRAITOR for {(me.traitorUntilTick - w.tick) / World.TicksPerSecond}s: defence halved", TextStyle.Body.With(HudPaint.Bad)); }
+                for (int i = 0; i < w.requests.Count; i++)
+                {
+                    var rq = w.requests[i];
+                    if (rq.to != me.id) continue;
+                    rows++;
+                    int from = rq.from;
+                    Px.Label(w.P(from).name + " proposes an alliance", TextStyle.Body.With(HudPaint.Warn));
+                    GUILayout.BeginHorizontal();
+                    if (Px.Button("Accept", 0f, small, HudPaint.Good)) Do(() => DiplomacySystem.Accept(W, from, W.humanId));
+                    Px.Space(6f);
+                    if (Px.Button("Decline", 0f, small, HudPaint.Bad)) Do(() => DiplomacySystem.Reject(W, from, W.humanId));
+                    GUILayout.FlexibleSpace();
+                    GUILayout.EndHorizontal();
+                    Px.Space(3f);
+                }
+                for (int i = 1; i < w.players.Count; i++)
+                {
+                    if (!w.Allied(me.id, i)) continue;
+                    rows++;
+                    Px.Label("■ " + w.players[i].name + "  ally  " + Clock((w.allyUntil[me.id, i] - w.tick) / (float)World.TicksPerSecond), TextStyle.Body.With(HudPaint.Lighten(Col(w.players[i].colour), 0.4f)));
+                }
+                if (rows == 0) Px.Label("No alliances. Right click a rival to propose one.", TextStyle.Muted);
+
+                // Arsenal.
+                Px.Header("Arsenal", HudPaint.Gold);
+                int silos = 0, silosReady = 0, sams = 0, samsReady = 0;
+                for (int i = 0; i < w.structures.Count; i++)
+                {
+                    var s = w.structures[i];
+                    if (s.owner != me.id || !s.Active) continue;
+                    if (s.kind == StructureKind.MissileSilo) { silos++; if (s.readyTick <= w.tick) silosReady++; }
+                    if (s.kind == StructureKind.SamLauncher) { sams++; if (s.readyTick <= w.tick) samsReady++; }
+                }
+                if (silos == 0) Px.Label("No Missile Silo. Right click your land to build one.", TextStyle.Muted);
+                else Px.Label($"Silos ready {silosReady}/{silos}  ·  right click a target to launch", TextStyle.Body.With(silosReady > 0 ? HudPaint.Good : HudPaint.Warn));
+                if (sams > 0) Px.Label($"SAM launchers ready {samsReady}/{sams}", TextStyle.Body.With(samsReady > 0 ? HudPaint.Good : HudPaint.Warn));
+                if (me.dimensionalCharges > 0)
+                    Px.Label("♦ DIMENSIONAL STRIKE READY: right click any target", TextStyle.Strong.With(HudPaint.Cyan));
+            }
+
+            // Tesseract: only ever mentioned once it exists, so its absence stays a surprise.
+            var ts = w.tesseract;
+            if (ts.present || ts.claimed)
+            {
+                Px.Header("Tesseract", HudPaint.Violet);
+                if (ts.present)
+                {
+                    var holder = w.P(ts.holder);
+                    if (holder == null) Px.Label("On the map, unheld. Capture its tile and hold it.", TextStyle.Body);
+                    else
+                    {
+                        Px.Label("Held by " + holder.name, TextStyle.Body.With(HudPaint.Lighten(Col(holder.colour), 0.4f)));
+                        Px.Bar(ts.holdTicks / (float)World.Ticks(Rules.TesseractHoldSeconds), Col(holder.colour), "tess");
+                    }
+                    Px.Space(3f);
+                    int tile = ts.tile;
+                    if (Px.Button("Show on map", 0f, small, HudPaint.Violet)) Do(() => { if (MapView.Instance != null) MapView.Instance.Focus(tile, 6f); });
+                }
+                else
+                {
+                    var by = w.P(ts.claimedBy);
+                    Px.Label("Claimed by " + (by != null ? by.name : "nobody") + (by != null && by.dimensionalCharges > 0 ? ": strike not yet used" : ": strike spent"), TextStyle.Body);
                 }
             }
+
+            GUILayout.EndVertical();
+            Px.EndScroll();
+            EndPanel();
         }
 
         // ── Right panel ───────────────────────────────────────────────────
 
-        void DrawRightPanel(Faction me)
+        readonly List<Player> _board = new List<Player>();
+
+        void DrawRightPanel(World w, Player me)
         {
-            float x = UnityEngine.Screen.width - RightWidth;
-            var r = new Rect(x, TopBarHeight, RightWidth, UnityEngine.Screen.height - TopBarHeight);
-            HudPaint.Panel(r);
+            BeginPanel(HudLayout.RightRect);
+            GUILayout.BeginVertical();
 
-            GUILayout.BeginArea(new Rect(x + 10f, TopBarHeight + 8f, RightWidth - 20f, UnityEngine.Screen.height - TopBarHeight - 16f));
-
-            GUILayout.BeginHorizontal();
-            if (GUILayout.Toggle(_screen == Screen.Market,     "Market",     HudPaint.Button)) _screen = Screen.Market;
-            if (GUILayout.Toggle(_screen == Screen.Intel,      "Intel",      HudPaint.Button)) _screen = Screen.Intel;
-            if (GUILayout.Toggle(_screen == Screen.Operations, "Operations", HudPaint.Button)) _screen = Screen.Operations;
-            if (GUILayout.Toggle(_screen == Screen.Log,        "Log",        HudPaint.Button)) _screen = Screen.Log;
-            GUILayout.EndHorizontal();
-            GUILayout.Space(6f);
-
-            _rightScroll = GUILayout.BeginScrollView(_rightScroll);
-            switch (_screen)
+            Px.Header("Leaderboard");
+            _board.Clear();
+            for (int i = 1; i < w.players.Count; i++) if (w.players[i].alive && w.players[i].tiles > 0) _board.Add(w.players[i]);
+            _board.Sort((a, b) => b.tiles.CompareTo(a.tiles));
+            int shown = 0;
+            for (int i = 0; i < _board.Count; i++)
             {
-                case Screen.Market:     DrawMarket(me);     break;
-                case Screen.Intel:      DrawIntel(me);      break;
-                case Screen.Operations: DrawOperations(me); break;
-                case Screen.Log:        DrawLog(me);        break;
-            }
-            GUILayout.EndScrollView();
-            GUILayout.EndArea();
-        }
-
-        void DrawMarket(Faction me)
-        {
-            var market = MarketSystem.Instance;
-            if (market == null) return;
-
-            GUILayout.Label("Commodity market", HudPaint.Header);
-            GUILayout.Label($"Your spread: {me.MarketSpread * 100f:0.0}% per trade. Large orders move the price against you.", HudPaint.Small);
-            GUILayout.Space(4f);
-
-            GUILayout.BeginHorizontal();
-            GUILayout.Label("Order size", HudPaint.Small, GUILayout.Width(64f));
-            _tradeSize = GUILayout.HorizontalSlider(_tradeSize, 20f, 500f, GUILayout.Width(160f));
-            GUILayout.Label($"{_tradeSize:0}", HudPaint.Small, GUILayout.Width(40f));
-            GUILayout.EndHorizontal();
-            GUILayout.Space(6f);
-
-            for (int i = 0; i < ResourceBundle.AllKinds.Length; i++)
-            {
-                var k = ResourceBundle.AllKinds[i];
-                if (!market.IsTradable(k)) continue;
-
-                float price = market.PriceOf(k);
-                float dev   = market.DeviationOf(k);
-                var tint    = ResourceBundle.TintOf(k);
-                var devTint = dev > 0.03f ? new Color(0.55f, 0.95f, 0.6f)
-                            : dev < -0.03f ? new Color(1f, 0.5f, 0.45f)
-                                           : new Color(0.75f, 0.75f, 0.78f);
-
-                GUILayout.Label($"{HudPaint.Tinted(ResourceBundle.Label(k), tint)}   <b>{price:0.00}</b>   {HudPaint.Tinted(HudPaint.Signed(dev * 100f, "0") + "%", devTint)}", HudPaint.Label);
-
-                var spark = GUILayoutUtility.GetRect(RightWidth - 40f, 26f);
-                HudPaint.Sparkline(spark, market.HistoryOf(k), tint, market.BasePriceOf(k));
-
-                GUILayout.BeginHorizontal();
-                if (GUILayout.Button($"Buy {_tradeSize:0}\n<i>{market.QuoteBuy(me, k, _tradeSize):0} C</i>", HudPaint.Button, GUILayout.Height(30f)))
-                    market.Buy(me, k, _tradeSize);
-                if (GUILayout.Button($"Sell {_tradeSize:0}\n<i>{market.QuoteSell(me, k, _tradeSize):0} C</i>", HudPaint.Button, GUILayout.Height(30f)))
-                    market.Sell(me, k, _tradeSize);
-                GUILayout.EndHorizontal();
-                GUILayout.Space(8f);
-            }
-        }
-
-        void DrawIntel(Faction me)
-        {
-            var intel = IntelSystem.Instance;
-            var reg   = Reg;
-            if (intel == null || reg == null) return;
-
-            GUILayout.Label("Intelligence", HudPaint.Header);
-            GUILayout.Label("Rival figures are estimates. They decay. Run an operation to refresh them.", HudPaint.Small);
-            GUILayout.Space(6f);
-
-            foreach (var other in reg.Others(me.id))
-            {
-                var e = intel.Get(me.id, other);
-                var stance = DiplomacySystem.Instance != null
-                    ? DiplomacySystem.Instance.StanceBetween(me.id, other.id) : Stance.Correct;
-
-                GUILayout.Label(HudPaint.Tinted($"■ {other.displayName}", other.colour) + $"   <i>{DiplomacySystem.Label(stance)}</i>", HudPaint.Label);
-                GUILayout.Label(other.civ != null ? other.civ.displayName : "", HudPaint.Small);
-
-                if (!e.hasAny)
-                {
-                    GUILayout.Label(HudPaint.Tinted("NO CURRENT INTEL", new Color(0.7f, 0.5f, 0.5f)), HudPaint.Small);
-                    GUILayout.Space(10f);
-                    continue;
-                }
-
-                var confTint = e.confidence > 0.6f ? new Color(0.55f, 0.95f, 0.6f)
-                             : e.confidence > 0.3f ? new Color(0.95f, 0.85f, 0.45f)
-                                                   : new Color(1f, 0.55f, 0.45f);
-                GUILayout.Label($"{HudPaint.Tinted(IntelSystem.ConfidenceLabel(e.confidence), confTint)}  ·  {e.ageSeconds:0}s old", HudPaint.Small);
-                var bar = GUILayoutUtility.GetRect(RightWidth - 40f, 6f);
-                HudPaint.Bar(bar, e.confidence, confTint);
-
-                GUILayout.Label($"Age: ~{Content.Age(e.ageIndex).displayName}   Security ~{e.security:0}", HudPaint.Small);
-                GUILayout.Label($"Buildings ~{e.buildingCount}   Units ~{e.unitCount}", HudPaint.Small);
-
-                string stocks = "";
-                for (int i = 0; i < ResourceBundle.AllKinds.Length; i++)
-                {
-                    var k = ResourceBundle.AllKinds[i];
-                    stocks += HudPaint.Tinted($"{ResourceBundle.Label(k).Substring(0, 3)} ~{e.stock.Get(k):0}", ResourceBundle.TintOf(k)) + "   ";
-                }
-                GUILayout.Label(stocks, HudPaint.Small);
-
-                if (e.techs != null && e.techs.Count > 0)
-                {
-                    string techs = "";
-                    foreach (var t in e.techs) techs += (Content.Tech(t)?.displayName ?? t) + ", ";
-                    GUILayout.Label("Known tech: " + techs.TrimEnd(',', ' '), HudPaint.Small);
-                }
-
-                GUILayout.Space(10f);
-            }
-        }
-
-        void DrawOperations(Faction me)
-        {
-            var esp = EspionageSystem.Instance;
-            var reg = Reg;
-            if (esp == null || reg == null) return;
-
-            GUILayout.Label("Operations", HudPaint.Header);
-
-            var agents = reg.AgentsOf(me.id);
-            if (agents.Count == 0)
-            {
-                GUILayout.Label("No agents. Build a Directorate and train one.", HudPaint.Small);
-                return;
+                var p = _board[i];
+                if (shown >= 9 && p != me) continue;       // top nine, and always you
+                shown++;
+                BoardRow(w, me, p, i + 1);
             }
 
-            // Agent picker
-            GUILayout.Label("Agent", HudPaint.Header);
-            foreach (var a in agents)
-            {
-                bool on = _opAgent == a;
-                var tint = a.cover > 60f ? new Color(0.55f, 0.95f, 0.6f)
-                         : a.cover > 30f ? new Color(0.95f, 0.85f, 0.45f)
-                                         : new Color(1f, 0.5f, 0.45f);
-                if (GUILayout.Toggle(on, $"{a.DisplayName}   cover {HudPaint.Tinted($"{a.cover:0}", tint)}   <i>{a.StatusLine}</i>", HudPaint.Button))
-                    _opAgent = a;
-            }
-            if (_opAgent == null || !_opAgent.IsAlive) _opAgent = agents[0];
-
-            // Target picker
-            GUILayout.Space(6f);
-            GUILayout.Label("Target", HudPaint.Header);
-            foreach (var other in reg.Others(me.id))
-            {
-                if (GUILayout.Toggle(_opTargetId == other.id, HudPaint.Tinted("■ ", other.colour) + other.displayName, HudPaint.Button))
-                    _opTargetId = other.id;
-            }
-
-            // Operation picker
-            GUILayout.Space(6f);
-            GUILayout.Label("Operation", HudPaint.Header);
-            foreach (var kv in Content.Operations)
-            {
-                var op = kv.Value;
-                bool locked = me.ageIndex < op.minAge;
-                GUI.enabled = !locked;
-                string label = $"{op.displayName}   <i>{CostText(op.cost * me.OperationCostMultiplier)}</i>";
-                if (locked) label += $"   <i>needs {Content.Age(op.minAge).displayName}</i>";
-                if (GUILayout.Toggle(_opId == op.id, label, HudPaint.Button)) _opId = op.id;
-                GUI.enabled = true;
-            }
-
-            // Odds and launch
-            var chosen = Content.Operation(_opId);
-            var target = chosen != null && chosen.selfTargeted ? me : reg.Get(_opTargetId);
-
-            GUILayout.Space(8f);
-            if (chosen != null)
-            {
-                GUILayout.Label(chosen.description, HudPaint.Small);
-
-                float ps = esp.PreviewSuccess(me, _opAgent, chosen, target);
-                float pd = esp.PreviewDetection(me, _opAgent, chosen, target);
-
-                GUILayout.Label($"Success {HudPaint.Tinted($"{ps * 100f:0}%", new Color(0.55f, 0.95f, 0.6f))}   ·   Detection {HudPaint.Tinted($"{pd * 100f:0}%", new Color(1f, 0.55f, 0.45f))}", HudPaint.Label);
-                var b1 = GUILayoutUtility.GetRect(RightWidth - 40f, 6f); HudPaint.Bar(b1, ps, new Color(0.4f, 0.85f, 0.55f));
-                var b2 = GUILayoutUtility.GetRect(RightWidth - 40f, 6f); HudPaint.Bar(b2, pd, new Color(0.9f, 0.45f, 0.4f));
-                GUILayout.Label($"Cover cost {chosen.coverCost:0}  ·  duration {chosen.durationSeconds:0}s", HudPaint.Small);
-
-                string why;
-                bool can = esp.CanLaunch(me, _opAgent, chosen, target, out why);
-                GUI.enabled = can;
-                if (GUILayout.Button($"<b>LAUNCH {chosen.displayName.ToUpperInvariant()}</b>", HudPaint.Button, GUILayout.Height(32f)))
-                    esp.TryLaunch(me, _opAgent, chosen.id, target);
-                GUI.enabled = true;
-                if (!can) GUILayout.Label(HudPaint.Tinted(why, new Color(1f, 0.6f, 0.5f)), HudPaint.Small);
-            }
-        }
-
-        void DrawLog(Faction me)
-        {
-            GUILayout.Label("Log", HudPaint.Header);
+            Px.Header("Feed", HudPaint.Magenta);
             var log = EventLog.Instance;
-            if (log == null) return;
-
-            var entries = log.For(me.id, 60);
-            for (int i = entries.Count - 1; i >= 0; i--)
+            if (log != null)
             {
-                var e = entries[i];
-                int mins = Mathf.FloorToInt(e.time / 60f);
-                int secs = Mathf.FloorToInt(e.time % 60f);
-                GUILayout.Label($"<i>{mins:00}:{secs:00}</i>  " + HudPaint.Tinted(e.text, e.tint), HudPaint.Small);
+                var entries = log.For(me.id, 9);
+                for (int i = 0; i < entries.Count; i++)
+                {
+                    var e = entries[i];
+                    float age = w.Seconds - e.time;
+                    var c = age > 25f ? Color.Lerp(e.tint, HudPaint.Dim, 0.6f) : e.tint;
+                    Px.Label(Clock(e.time) + " " + e.text, TextStyle.Body.With(c));
+                    Px.Space(2f);
+                }
+                if (entries.Count == 0) Px.Label("Nothing yet.", TextStyle.Muted);
+            }
+
+            GUILayout.EndVertical();
+            EndPanel();
+        }
+
+        void BoardRow(World w, Player me, Player p, int rank)
+        {
+            var r = Px.Reserve(Px.Width, 14f);
+            if (GUI.Button(r, GUIContent.none, GUIStyle.none)) Do(() => { if (MapView.Instance != null) MapView.Instance.FocusPlayer(p); });
+            if (!Repaint) return;
+            bool hover = r.Contains(Event.current.mousePosition);
+            if (p == me) HudPaint.Fill(HudPaint.Snap(r), HudPaint.Alpha(HudPaint.Cyan, 0.14f));
+            else if (hover) HudPaint.Fill(HudPaint.Snap(r), HudPaint.Alpha(Color.white, 0.08f));
+
+            var col = Col(p.colour);
+            HudPaint.Fill(HudPaint.Snap(new Rect(r.x + 1f, r.y + 3f, 7f, 7f)), HudPaint.Void);
+            HudPaint.Fill(HudPaint.Snap(new Rect(r.x + 2f, r.y + 4f, 5f, 5f)), col);
+
+            string tag = "";
+            Color tagCol = HudPaint.Muted;
+            if (p == me) { tag = "YOU"; tagCol = HudPaint.Cyan; }
+            else if (w.Allied(me.id, p.id)) { tag = "ALLY"; tagCol = HudPaint.Good; }
+            else if (DiplomacySystem.AtWar(w, me.id, p.id)) { tag = "WAR"; tagCol = HudPaint.Bad; }
+            else if (w.IsTraitor(p)) { tag = "TRAITOR"; tagCol = HudPaint.Warn; }
+
+            var ns = (p.IsBot ? TextStyle.Body.With(HudPaint.Muted) : TextStyle.Strong.With(HudPaint.Lighten(col, 0.45f)));
+            string name = rank + " " + p.name;
+            PixelText.Draw(new Vector2(r.x + 12f, r.y + 3f), name, ns);
+            if (tag.Length > 0)
+                PixelText.Draw(new Vector2(r.x + 14f + PixelText.Measure(name, ns).x + 3f, r.y + 3f), tag, TextStyle.Muted.With(tagCol));
+
+            string share = (p.tiles * 100f / Mathf.Max(1, w.landTiles)).ToString("0.0") + "%";
+            string troops = Fmt.Num(p.troops);
+            var vs = TextStyle.Body;
+            PixelText.Draw(new Vector2(r.xMax - PixelText.Measure(share, vs).x - 2f, r.y + 3f), share, vs);
+            PixelText.Draw(new Vector2(r.xMax - 40f - PixelText.Measure(troops, vs).x, r.y + 3f), troops, TextStyle.Muted);
+        }
+
+        // ── Bottom: hover info, toast, spawn banner ───────────────────────
+
+        void DrawBottom(World w, Player me)
+        {
+            if (!Repaint) return;
+            float mid = (HudLayout.LeftWidth + Wd - HudLayout.RightWidth) * 0.5f;
+
+            if (w.phase == Phase.Spawn)
+            {
+                var bs = new TextStyle { scale = 2, bold = true, upper = true, tracking = 1, color = Color.white, outline = true, outlineColor = HudPaint.Void, shadow = true, shadowColor = HudPaint.Magenta };
+                string text = "Choose your starting tile";
+                var size = PixelText.Measure(text, bs);
+                if (Mathf.Repeat(Time.unscaledTime * 1.2f, 1f) < 0.75f) PixelText.Draw(new Vector2(mid - size.x * 0.5f, HudLayout.TopBar + 14f), text, bs);
+            }
+            var clock = SimClock.Instance;
+            if (clock != null && clock.paused && w.phase == Phase.Playing)
+            {
+                var ps = new TextStyle { scale = 2, bold = true, upper = true, tracking = 2, color = HudPaint.Warn, outline = true, outlineColor = HudPaint.Void };
+                var size = PixelText.Measure("Paused", ps);
+                PixelText.Draw(new Vector2(mid - size.x * 0.5f, HudLayout.TopBar + 14f), "Paused", ps);
+            }
+
+            // Toast.
+            if (_toast != null && Time.unscaledTime < _toastUntil)
+            {
+                var st = TextStyle.Strong.With(_toastBad ? HudPaint.Bad : HudPaint.Good);
+                var size = PixelText.Measure(_toast, st);
+                var box = new Rect(mid - size.x * 0.5f - 10f, Ht - 64f, size.x + 20f, size.y + 12f);
+                HudPaint.PixelBox(box, HudPaint.Void, _toastBad ? HudPaint.Bad : HudPaint.Good, HudPaint.Alpha(HudPaint.Night, 0.95f), HudPaint.Alpha(HudPaint.Night2, 0.95f), 2);
+                PixelText.Draw(new Vector2(box.x + 10f, box.y + 6f), _toast, st);
+            }
+
+            // What is under the cursor.
+            var view = MapView.Instance;
+            string info = null;
+            if (view != null && view.hoverTile >= 0) info = Describe(w, view.hoverTile);
+            if (info == null) info = w.phase == Phase.Spawn ? "Drag or WASD: pan  ·  Wheel: zoom"
+                                   : "Left click: attack  ·  Right click: orders  ·  Drag / WASD: pan  ·  Wheel: zoom  ·  H: home  ·  Space: pause";
+            var ist = TextStyle.Body.Outlined(HudPaint.Void);
+            var isz = PixelText.Measure(info, ist);
+            var strip = new Rect(mid - isz.x * 0.5f - 8f, Ht - HudLayout.BottomStrip - 4f, isz.x + 16f, HudLayout.BottomStrip);
+            HudPaint.Fill(HudPaint.Snap(strip), HudPaint.Alpha(HudPaint.Void, 0.7f));
+            PixelText.Draw(new Vector2(strip.x + 8f, strip.y + (strip.height - isz.y) * 0.5f), info, ist);
+        }
+
+        static string TerrainName(Terrain t)
+        {
+            switch (t)
+            {
+                case Terrain.Plains:   return "Plains";
+                case Terrain.Highland: return "Highland (slower, costlier)";
+                case Terrain.Mountain: return "Mountain (slowest, costliest)";
+                case Terrain.Star:     return "Star (impassable)";
+                default:               return "Void (transports only)";
             }
         }
 
-        // ── Bottom hints ──────────────────────────────────────────────────
-
-        void DrawHints()
+        static string Describe(World w, int tile)
         {
-            var r = new Rect(LeftWidth + 12f, UnityEngine.Screen.height - 26f, UnityEngine.Screen.width - LeftWidth - RightWidth - 24f, 20f);
-            GUI.Label(r, HudPaint.Tinted(
-                "WASD / edge pan · Q,E rotate · wheel zoom · drag to box-select · right-click to order · Esc to clear",
-                new Color(0.65f, 0.68f, 0.72f)), HudPaint.Small);
+            var owner = w.P(w.owner[tile]);
+            string s = w.IsLand(tile) ? (owner != null ? owner.name : "Unclaimed") + "  ·  " + TerrainName(w.terrain[tile]) : TerrainName(w.terrain[tile]);
+            if (w.fallout[tile] > 0) s += "  ·  FALLOUT";
+            Structure st;
+            if (w.structureAt.TryGetValue(tile, out st))
+                s += "  ·  " + Content.Structure(st.kind).displayName + (st.level > 1 ? " L" + st.level : "") + (st.buildTicksLeft > 0 ? " (building)" : "");
+            if (w.tesseract.present && w.tesseract.tile == tile) s += "  ·  TESSERACT";
+            return s;
         }
 
-        // ── Helpers ───────────────────────────────────────────────────────
+        // ── Order menu ────────────────────────────────────────────────────
 
-        static string CostText(ResourceBundle cost)
+        void DrawContext(World w, Player me)
         {
-            var parts = new List<string>();
-            for (int i = 0; i < ResourceBundle.AllKinds.Length; i++)
-            {
-                var k = ResourceBundle.AllKinds[i];
-                float v = cost.Get(k);
-                if (v <= 0.01f) continue;
-                parts.Add(HudPaint.Tinted($"{v:0} {ResourceBundle.Label(k).Substring(0, 3)}", ResourceBundle.TintOf(k)));
-            }
-            return parts.Count == 0 ? "free" : string.Join("  ", parts);
-        }
+            int tile = _ctxTile;
+            if (tile < 0 || !me.alive) { _ctxOpen = false; return; }
+            int ownerId = w.owner[tile];
+            var owner = w.P(ownerId);
+            bool land = w.IsLand(tile);
+            bool mine = ownerId == me.id;
 
-        static string DescribeRecipe(ConversionRecipe r)
-        {
-            string inputs = "", outputs = "";
-            for (int i = 0; i < ResourceBundle.AllKinds.Length; i++)
+            string title = !land ? "Void" : mine ? "Your land" : owner != null ? owner.name : "Unclaimed land";
+            var accent = owner != null ? HudPaint.Lighten(Col(owner.colour), 0.25f) : HudPaint.Cyan;
+            var r = Px.FittedWindow("ctx", 256f, Ht - HudLayout.TopBar - 12f, true, 0f, 240f, Wd, Ht);
+            r.x = Mathf.Clamp(_ctxPos.x + 14f, 4f, Wd - r.width - 4f);
+            r.y = Mathf.Clamp(_ctxPos.y - 24f, HudLayout.TopBar + 4f, Mathf.Max(HudLayout.TopBar + 4f, Ht - r.height - 4f));
+            _ctxRect = r;
+            var inner = HudPaint.Window(r, title, accent);
+
+            GUILayout.BeginArea(inner);
+            Px.PushWidth(inner.width);
+            GUILayout.BeginVertical();
+            var bst = TextStyle.Body.Bolded();
+
+            Px.Label(Describe(w, tile), TextStyle.Muted);
+            Px.Space(4f);
+
+            if (mine)
             {
-                var k = ResourceBundle.AllKinds[i];
-                float vi = r.inputPerSecond.Get(k);
-                float vo = r.outputPerSecond.Get(k);
-                if (vi > 0.001f) inputs  += HudPaint.Tinted($"{vi:0.0} {ResourceBundle.Label(k).Substring(0, 3)}", ResourceBundle.TintOf(k)) + " ";
-                if (vo > 0.001f) outputs += HudPaint.Tinted($"{vo:0.0} {ResourceBundle.Label(k).Substring(0, 3)}", ResourceBundle.TintOf(k)) + " ";
+                Structure here; w.structureAt.TryGetValue(tile, out here);
+                Px.Header(here != null ? "Upgrade" : "Build");
+                for (int i = 0; i < Content.StructureKinds.Length; i++)
+                {
+                    var kind = Content.StructureKinds[i];
+                    if (here != null && here.kind != kind) continue;
+                    var def = Content.Structure(kind);
+                    string err = StructureSystem.BuildError(w, me.id, kind, tile);
+                    GUI.enabled = err == null;
+                    if (Px.Button(def.displayName + "   " + Fmt.Num(StructureSystem.Cost(w, me, kind)), -1f, bst, HudPaint.Gold, false, 0f, PixelFont.Align.Left, def.icon))
+                        Do(() => { Result(StructureSystem.Build(W, W.humanId, kind, tile), def.displayName + " ordered"); _ctxOpen = false; });
+                    GUI.enabled = true;
+                    Px.Label(err ?? def.description, TextStyle.Muted.With(err != null ? HudPaint.Darken(HudPaint.Bad, 0.15f) : HudPaint.Muted));
+                    Px.Space(3f);
+                }
             }
-            if (string.IsNullOrEmpty(inputs)) inputs = "—";
-            return $"{inputs}→ {outputs}per second\nNeeds {r.labourSlots} workers of labour";
+            else
+            {
+                // Ground assault.
+                if (land)
+                {
+                    bool allied = w.Allied(me.id, ownerId);
+                    if (Time.unscaledTime - _ctxRouteAt > 0.5f) { _ctxOverLand = CombatSystem.HasLandRoute(w, me.id, tile); _ctxRouteAt = Time.unscaledTime; }
+                    bool overLand = _ctxOverLand;
+                    GUI.enabled = !allied;
+                    string label = (overLand ? "Attack" : "Send transport") + "   " + Fmt.Num(me.troops * me.attackRatio) + " troops";
+                    if (Px.Button(label, -1f, bst, HudPaint.Bad, false, 0f, PixelFont.Align.Left, "troops"))
+                        Do(() => { Result(AttackTile(W, W.Human, tile)); _ctxOpen = false; });
+                    GUI.enabled = true;
+                    if (allied) Px.Label("Allied: break the alliance first", TextStyle.Muted);
+                    else if (!overLand) Px.Label($"No land border: troops cross the void ({TransportSystem.Count(w, me.id)}/{Rules.MaxTransports} in flight)", TextStyle.Muted);
+                    Px.Space(3f);
+                }
+
+                // Diplomacy.
+                if (owner != null && !owner.IsBot)
+                {
+                    Px.Header("Diplomacy", HudPaint.Cyan);
+                    if (w.Allied(me.id, ownerId))
+                    {
+                        if (Px.Button($"Send {Mathf.RoundToInt(Rules.DonateShare * 100f)}% of your troops", -1f, bst, HudPaint.Good)) Do(() => Result(DiplomacySystem.Donate(W, W.humanId, ownerId, false), "Troops sent"));
+                        Px.Space(2f);
+                        if (Px.Button($"Send {Mathf.RoundToInt(Rules.DonateShare * 100f)}% of your gold", -1f, bst, HudPaint.Good)) Do(() => Result(DiplomacySystem.Donate(W, W.humanId, ownerId, true), "Gold sent"));
+                        Px.Space(2f);
+                        if (Px.Button("Break alliance (become a traitor)", -1f, bst, HudPaint.Bad)) Do(() => { DiplomacySystem.Break(W, W.humanId, ownerId); _ctxOpen = false; });
+                    }
+                    else if (Px.Button("Propose alliance", -1f, bst, HudPaint.Cyan, false, 0f, PixelFont.Align.Left, "ally"))
+                        Do(() => { Result(DiplomacySystem.Request(W, W.humanId, ownerId), W.Allied(W.humanId, ownerId) ? "Alliance formed" : "Proposal sent"); _ctxOpen = false; });
+                    Px.Space(3f);
+                }
+
+                // Missiles.
+                Px.Header("Missiles", HudPaint.Gold);
+                bool anySilo;
+                MissileSystem.FindSilo(w, me.id, tile, out anySilo);
+                if (!anySilo) Px.Label("Build a Missile Silo on your land to launch missiles.", TextStyle.Muted);
+                else
+                    for (int i = 0; i < Content.SiloMissiles.Length; i++)
+                    {
+                        var kind = Content.SiloMissiles[i];
+                        var def = Content.Missile(kind);
+                        string err = MissileSystem.LaunchError(w, me.id, kind, tile);
+                        GUI.enabled = err == null;
+                        if (Px.Button(def.displayName + "   " + Fmt.Num(MissileSystem.Cost(me, kind)), -1f, bst, HudPaint.Warn, false, 0f, PixelFont.Align.Left, "missile"))
+                            Do(() => { Result(MissileSystem.Launch(W, W.humanId, kind, tile), def.displayName + " launched"); _ctxOpen = false; });
+                        GUI.enabled = true;
+                        Px.Label(err ?? def.description, TextStyle.Muted.With(err != null ? HudPaint.Darken(HudPaint.Bad, 0.15f) : HudPaint.Muted));
+                        Px.Space(3f);
+                    }
+                if (me.dimensionalCharges > 0)
+                {
+                    if (Px.Button("♦ Dimensional Strike   free", -1f, bst, HudPaint.Cyan, false, 0f, PixelFont.Align.Left, "tesseract"))
+                        Do(() => { Result(MissileSystem.Launch(W, W.humanId, MissileKind.Dimensional, tile), "Dimensional Strike"); _ctxOpen = false; });
+                    Px.Label(Content.Missile(MissileKind.Dimensional).description, TextStyle.Muted);
+                    Px.Space(3f);
+                }
+            }
+
+            Px.Space(2f);
+            if (Px.Button("Close  (Esc)", -1f, TextStyle.Body, HudPaint.Dim, false, 0f, PixelFont.Align.Center)) Do(() => _ctxOpen = false);
+
+            GUILayout.EndVertical();
+            Px.RecordContent("ctx");
+            Px.PopWidth();
+            GUILayout.EndArea();
         }
     }
 }

@@ -1,104 +1,64 @@
-# Statecraft
+# Deterrence Era
 
-A modern-era real-time strategy game in the Age of Empires mould, where the
-battle between civilisations is fought with **production, prices and spies**
-rather than with armies.
+A territory-war game with OpenFront.io's mechanics in deep space. Five
+civilisations — **Tri-Solaris, Earth, Alpha Centauri, Star-Pluckers and Zero.01**
+— grow a population, split it between troops and workers, eat each other's
+borders tile by tile, and settle the late game with missile silos. Hold 80% of
+all land to win.
 
-Unity 6 (6000.4.1f1) · URP · C#
-
----
-
-## The pitch in one paragraph
-
-You build a base, gather resources and advance through ages, exactly as you
-would in Age of Empires. What is different is what you do with the economy once
-you have one. Every resource has a **price on a shared market that your own
-trades move**, so dumping a commodity your rival depends on selling is a real
-attack. And you cannot see your rival's books — their stockpiles, their
-technology, their exposure — without **running an operation to find out**.
-Espionage is not a support mechanic here; it is the information layer that makes
-economic warfare playable at all.
-
----
+Unity 6 (6000.4.1f1) · URP · C# · no art assets: everything is drawn from code.
 
 ## Run it
 
-1. Open the project in Unity **6000.4.1f1** (Unity Hub → Add → this folder).
-2. Menu: **Statecraft ▸ New Skirmish Scene**.
-3. Press **Play**.
+1. Open the project in Unity **6000.4.1f1**.
+2. Press **Play** in any scene (the game boots itself), or use
+   **Deterrence Era ▸ Open Game Scene**.
+3. Press any key, pick a civilisation, a battlefield and an era, then **Start match**.
+4. Click a land tile to choose where you start.
 
-There is nothing else to set up. No prefabs to wire, no NavMesh to bake, no
-scene file you have to have open. The entire match — camera, lighting, terrain,
-factions, systems, HUD — is constructed at runtime by `MatchBootstrap`. That
-constraint is deliberate: a prototype that only runs from one blessed `.scene`
-file rots the first time someone opens it on another machine.
+Build an executable with **Deterrence Era ▸ Build Windows Game**.
 
-### Controls
+## Controls
 
 | Action | Input |
 |---|---|
-| Pan | `WASD` / arrows / screen edge |
-| Rotate | `Q` / `E` |
+| Attack a neighbour or unclaimed land | Left click it |
+| Attack land you do not touch (transport) | Left click it |
+| Order menu: build, missiles, alliance | Right click a tile |
+| Pan | Drag, `WASD`, arrows |
 | Zoom | Mouse wheel |
-| Select | Left click, or drag a box |
-| Add to selection | `Shift` + click |
-| Order / rally | Right click |
-| Place several buildings | Hold `Shift` while placing |
-| Clear selection | `Esc` |
+| Home / pause / menu / help | `H` / `Space` / `Esc` / `F1` |
 
----
+## What is in the game
 
-## What is actually implemented
-
-| System | State |
+| | |
 |---|---|
-| Fixed-tick simulation clock (10 Hz) | ✅ working |
-| Five-resource economy with labour and energy constraints | ✅ working |
-| Worker gathering loop (AoE-style) | ✅ working |
-| Buildings, construction, conversion recipes, training queues | ✅ working |
-| Four ages with cost gates and output multipliers | ✅ working |
-| Eight technologies with prerequisites | ✅ working |
-| Four civilisations with real, readable bonuses | ✅ working |
-| Commodity market with price impact and mean reversion | ✅ working |
-| Standing trade routes | ✅ working |
-| Eight espionage operations with two-roll resolution | ✅ working |
-| Decaying intelligence with noise and disinformation | ✅ working |
-| Tension / embargo diplomacy | ✅ working |
-| Economic AI opponent (no cheating) | ✅ working |
-| Full IMGUI HUD: market, intel, operations, log | ✅ working |
-| Combat | ❌ stub only — `security` units exist, they do not fight |
-| Pathfinding | ❌ direct steering on a flat plane |
-| Art, audio, animation | ❌ primitives and flat colours |
-| Multiplayer | ❌ not started |
-| Win conditions | ❌ not started |
+| **Civilisations** | Tri-Solaris (-15% attack losses), Earth (-20% missile cost), Alpha Centauri (+15% population cap), Star-Pluckers (+20% gold), Zero.01 (+15% defence) |
+| **Battlefields** | Black Domain (one landmass; attacks 25% slower, missiles and transports at half speed), Three-Sun System (three impassable suns; +20% gold), Pluto Surroundings (islands; -15% growth) |
+| **Economy** | One population growing toward a cap; a slider splits it into troops and workers; workers earn gold |
+| **Combat** | Commit a share of your troops against a neighbour; terrain, defender density, defense posts and fallout set the price |
+| **Transports** | Cross the void to land on another coast, three at a time |
+| **Structures** | City, Port (automatic trade), Defense Post, Missile Silo, SAM Launcher; upgradable, capturable |
+| **Missiles** | Nuclear, Hydrogen, Thermonuclear, MIRV (cannot be intercepted); blasts leave fallout |
+| **Tesseract** | Appears in **36%** of matches. Hold its tile 40 s for one Dimensional Strike: no silo, instant, cannot be intercepted |
+| **Diplomacy** | Timed alliances, aid, and a traitor penalty for breaking them |
+| **Opponents** | Four AI civilisations plus 10–12 small powers, on three difficulty settings |
 
-See [`docs/ROADMAP.md`](docs/ROADMAP.md) for what to do about that, in order.
-
----
+Not implemented from OpenFront: warships, factories and trains, embargoes, team
+modes, multiplayer, save/load.
 
 ## Repository layout
 
 ```
 Assets/Scripts/
-  Core/        SimClock, EventLog, Spawner, MatchBootstrap, MaterialFactory
-  Data/        ResourceKind, Defs, Content     ← every balance number lives here
-  Factions/    Faction, FactionRegistry, DiplomacySystem
-  Economy/     EconomySystem, MarketSystem, TradeRouteSystem, EconomyStats
-  Espionage/   EspionageSystem, IntelSystem
-  Entities/    Entity, UnitEntity, WorkerUnit, AgentUnit, BuildingEntity, ResourceNode
-  AI/          AIController
-  Player/      RTSCameraController, SelectionController
-  UI/          HUD, HudPaint
-  Editor/      StatecraftSceneSetup
-docs/          GDD, ARCHITECTURE, ECONOMY, ESPIONAGE, ROADMAP
+  Sim/     the whole game as plain C# (no UnityEngine): World, Content (+ Rules),
+           MapGen, Population, Combat, Structure, Missile, Diplomacy, AI systems
+  Core/    SimClock, Match (Unity <-> sim bridge), GameFlow, MatchBootstrap, EventLog, Sfx
+  UI/      MapView, HUD, MenuScreens, StarBackdrop and the pixel UI kit
+  Editor/  DeterrenceSceneSetup
+docs/      GDD.md; statecraft-archive/ holds the previous game's documents
+Backups/   the previous game (Statecraft) in full
 ```
 
----
-
-## Documentation
-
-- [`docs/GDD.md`](docs/GDD.md) — what the game is and why each mechanic is there
-- [`docs/ECONOMY.md`](docs/ECONOMY.md) — the production and price model, with the formulas
-- [`docs/ESPIONAGE.md`](docs/ESPIONAGE.md) — operation resolution and the intel model
-- [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) — how the code is organised and why
-- [`docs/ROADMAP.md`](docs/ROADMAP.md) — milestones, in dependency order
+Every balance number is in `Assets/Scripts/Sim/Content.cs`. See `CLAUDE.md` for
+the rules of the codebase and `docs/GDD.md` for the design.
