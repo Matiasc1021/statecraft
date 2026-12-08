@@ -1,4 +1,4 @@
-# Statecraft — notes for Claude
+# Deterrence Era (repo: Statecraft) — notes for Claude
 
 Read this before changing anything. Read `docs/ARCHITECTURE.md` for the reasoning
 behind these rules.
@@ -7,7 +7,19 @@ behind these rules.
 
 A modern-era RTS built on Age of Empires' structure, where the differentiators
 are an **economy with real supply chains and a live commodity market** and
-**espionage as the core mechanic**. Unity 6000.4.1f1, URP, C#.
+**espionage as the core mechanic**. Unity 6000.4.1f1, C#.
+
+The game is being reworked as **Deterrence Era**: an Age of Empires 2 style RTS
+with sci-fi civilisations (Tri-solaris, Earth, Alpha Centauri, Star-Pluckers,
+zero.01), maps (Black Domain, 3 suns System, Pluto surroundings), a Tesseract
+relic and missile silos. Folder, namespace and type names still say
+`Statecraft`; do not rename them as a side effect of other work.
+
+**Render pipeline: the target is HDRP; the project is still on URP 17.4**
+(`Packages/manifest.json`, `Core/MaterialFactory.cs`) until the HDRP migration
+lands. New visual work should be written so it ports to HDRP. Lighting and
+camera follow Rockstar's RAGE look (see the `rage-style-*` skills). Art is CC0
+(Poly Haven) plus Mixamo, vertical slice first.
 
 ## Hard rules
 
@@ -32,6 +44,13 @@ field declarations, `[Header]` groupings, `Debug.Log` with a `[Tag]` prefix.
 Unlike the earlier Shadow Moses project, this one **does use namespaces**
 (`Statecraft.*`) — at this file count they prevent collisions with Asset Store
 imports.
+
+## Definition of done
+
+A change is done when it compiles (stub check below), has been run in Unity
+(through Unity MCP, or batchmode EditMode/PlayMode tests on the author's PC),
+and is pushed to `Matiasc1021/statecraft`. If it could not be run in Unity, say
+so explicitly instead of calling it tested.
 
 ## Verifying a change without opening Unity
 
