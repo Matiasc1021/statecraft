@@ -1,8 +1,20 @@
 using System;
+using System.Collections.Generic;
 using UnityEngine;
 
-namespace Statecraft.Core
+namespace Deterrence.Core
 {
+    /// <summary>Execution order of simulation handlers within one tick. Lower runs first.</summary>
+    public static class TickOrder
+    {
+        public const int Production = 0;    // counts, housing and queues first: units spawned here move this tick
+        public const int Units      = 10;   // movement, gathering, building, combat
+        public const int Missiles   = 20;
+        public const int Tesseract  = 30;
+        public const int AI         = 40;
+        public const int Victory    = 50;
+    }
+
     /// <summary>
     /// ── SIMULATION CLOCK ────────────────────────────────────────────────
     /// The economy does not run in Update(). It runs on a fixed tick so that
@@ -11,14 +23,19 @@ namespace Statecraft.Core
     /// deterministic lockstep netcode layer can be bolted on later without
     /// rewriting every system.
     ///
-    /// Everything economic subscribes to OnTick. Nothing economic reads Time.deltaTime.
+    /// Handlers run in an explicit ORDER (see <see cref="TickOrder"/>) rather than
+    /// in whatever order Start() happened to fire. The economy pass resets each
+    /// faction's rate display, so it has to run before anything that adds to it.
+    ///
+    /// The clock also owns Time.timeScale, so game speed and pause apply to unit
+    /// movement as well as to the economy. The camera uses unscaled time.
     ///
     /// Public API
     /// ──────────
-    ///   SimClock.Instance.OnTick   += (dt) => { ... }   // dt is always TickSeconds
-    ///   SimClock.Instance.Tick                          // ticks elapsed
-    ///   SimClock.Instance.Elapsed                       // simulated seconds
-    ///   SimClock.Instance.SpeedMultiplier = 2f          // game speed
+    ///   SimClock.Instance.Subscribe(TickOrder.Combat, Tick)   // dt is always TickSeconds
+    ///   SimClock.Instance.Unsubscribe(Tick)
+    ///   SimClock.Instance.Tick / Elapsed
+    ///   SimClock.Instance.speedMultiplier, paused, SetHold(key, on)
     /// </summary>
     public class SimClock : MonoBehaviour
     {
@@ -29,32 +46,58 @@ namespace Statecraft.Core
 
         [Header("Speed")]
         [Range(0.25f, 4f)] public float speedMultiplier = 1f;
+        /// <summary>Player pause.</summary>
         public bool paused;
+        readonly HashSet<string> _holds = new HashSet<string>();
+
+        /// <summary>Screens that need the world frozen (spawn pick, menu, end) each hold the clock by key.</summary>
+        public void SetHold(string key, bool on) { if (on) _holds.Add(key); else _holds.Remove(key); }
+        public bool HasHold(string key) => _holds.Contains(key);
+        public bool IsHeld => _holds.Count > 0;
+
+        public bool IsRunning => !paused && _holds.Count == 0;
 
         public int   Tick    { get; private set; }
         public float Elapsed => Tick * TickSeconds;
 
-        /// <summary>Fired once per simulation tick. The float is always TickSeconds.</summary>
-        public event Action<float> OnTick;
+        struct Handler { public int order; public int seq; public Action<float> fn; }
+        readonly List<Handler> _handlers = new List<Handler>();
+        readonly List<Handler> _snapshot = new List<Handler>();
+        int _seq;
 
         float _accumulator;
 
         void Awake()
         {
-            if (Instance != null && Instance != this) { Destroy(gameObject); return; }
+            if (Instance != null && Instance != this) { Destroy(this); return; }
             Instance = this;
         }
 
         void OnDestroy()
         {
             if (Instance == this) Instance = null;
+            Time.timeScale = 1f;
+        }
+
+        public void Subscribe(int order, Action<float> fn)
+        {
+            Unsubscribe(fn);
+            _handlers.Add(new Handler { order = order, seq = _seq++, fn = fn });
+            _handlers.Sort((a, b) => a.order != b.order ? a.order.CompareTo(b.order) : a.seq.CompareTo(b.seq));
+        }
+
+        public void Unsubscribe(Action<float> fn)
+        {
+            for (int i = _handlers.Count - 1; i >= 0; i--)
+                if (_handlers[i].fn == fn) _handlers.RemoveAt(i);
         }
 
         void Update()
         {
-            if (paused) return;
+            Time.timeScale = IsRunning ? Mathf.Clamp(speedMultiplier, 0.25f, 4f) : 0f;
+            if (!IsRunning) return;
 
-            _accumulator += Time.deltaTime * Mathf.Max(0.05f, speedMultiplier);
+            _accumulator += Time.deltaTime;     // already scaled by speedMultiplier
 
             // Cap catch-up so a long editor stall does not fast-forward the match.
             int guard = 0;
@@ -63,8 +106,14 @@ namespace Statecraft.Core
                 _accumulator -= TickSeconds;
                 Tick++;
                 guard++;
-                try { OnTick?.Invoke(TickSeconds); }
-                catch (Exception e) { Debug.LogException(e); }
+
+                _snapshot.Clear();
+                _snapshot.AddRange(_handlers);
+                for (int i = 0; i < _snapshot.Count; i++)
+                {
+                    try { _snapshot[i].fn(TickSeconds); }
+                    catch (Exception e) { Debug.LogException(e); }
+                }
             }
             if (guard >= 8) _accumulator = 0f;
         }

@@ -1,203 +1,145 @@
-using System.Collections.Generic;
 using UnityEngine;
-using Statecraft.AI;
-using Statecraft.Data;
-using Statecraft.Economy;
-using Statecraft.Entities;
-using Statecraft.Espionage;
-using Statecraft.Factions;
-using Statecraft.Player;
+using Deterrence.Sim;
+using Deterrence.UI;
+using Deterrence.Visuals;
+using Deterrence.Control;
 
-namespace Statecraft.Core
+namespace Deterrence.Core
 {
     /// <summary>
     /// ── MATCH BOOTSTRAP ─────────────────────────────────────────────────
-    /// Drop this on ONE empty GameObject in an empty scene and press Play.
-    /// It builds the camera, the lighting, the map, the factions, every system
-    /// singleton and the HUD. No prefabs, no scene wiring, no NavMesh bake.
+    /// Drop this on ONE empty GameObject in an empty scene and press Play — or do
+    /// nothing at all: <see cref="AutoBoot"/> adds one to any scene that lacks it.
+    /// It builds the camera, the lights and lens, and the 16-bit menu; on "Start"
+    /// it builds the world, the clock, the 3D battlefield, the camera rig, the
+    /// player's controls and the HD HUD. No prefabs, no scene wiring, no assets.
     ///
-    /// That constraint is deliberate. A prototype that only runs from one blessed
-    /// .scene file rots the first time someone opens it on another machine; a
-    /// prototype built from code runs from a fresh clone forever, and the setup is
-    /// reviewable in a diff.
+    /// Everything a match creates is parented under <see cref="MatchRoot"/>, so a
+    /// restart is "destroy one object, build again".
     /// </summary>
+    [DefaultExecutionOrder(-100)]
     public class MatchBootstrap : MonoBehaviour
     {
-        [Header("Match")]
-        public string playerCivId = "meridian";
-        public List<string> opponentCivIds = new List<string> { "novaya", "sable" };
+        public static Transform MatchRoot { get; private set; }
 
-        [Header("Map")]
-        public float mapSize      = 240f;
-        public float baseRadius   = 78f;
-        public int   materialDepositsPerBase = 3;
-        public int   neutralDataSites = 4;
+        [Header("Development")]
+        [Tooltip("Skip the main menu and start a match immediately with the settings below.")]
+        public bool       skipMenu;
+        public string     devPlayerCivId = "earth";
+        public string     devMapId       = "three_suns";
+        public Difficulty devDifficulty  = Difficulty.Normal;
+        [Tooltip("0 = a new random map every match. Any other value reproduces that match.")]
+        public int        fixedSeed;
 
-        [Header("Start")]
-        public int startingWorkers = 5;
+        Camera _cam;
 
-        [Header("Opponent")]
-        [Range(0f, 1f)] public float aiAggression = 0.55f;
-        [Range(0f, 1f)] public float aiGreed      = 0.55f;
+        // ── Auto boot ─────────────────────────────────────────────────────
+
+        /// <summary>Pressing Play in ANY scene of this project starts the game. Also what a build runs.</summary>
+        [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.AfterSceneLoad)]
+        static void AutoBoot()
+        {
+            if (Object.FindAnyObjectByType<MatchBootstrap>() != null) return;
+            new GameObject("Match Bootstrap").AddComponent<MatchBootstrap>();
+        }
 
         void Awake()
         {
-            // If a match already exists (scene reloaded twice) do not build a second one.
-            if (FactionRegistry.Instance != null && FactionRegistry.Instance.Factions.Count > 0) return;
-
             Content.Warm();
-            EconomyStats.Reset();
-
-            BuildSystems();
-            BuildEnvironment();
-            BuildFactions();
-
-            Debug.Log("[Statecraft] Match built. Left panel builds, right panel is where the game is.");
+            Application.runInBackground = true;   // an RTS keeps running behind an alt-tab
+            BuildCamera();
+            if (GetComponent<GraphicsSetup>() == null) gameObject.AddComponent<GraphicsSetup>();
+            if (GetComponent<GameFlow>() == null)      gameObject.AddComponent<GameFlow>();
+            if (GetComponent<MenuScreens>() == null)   gameObject.AddComponent<MenuScreens>();
+            GraphicsSetup.Instance.ApplyMenu();
         }
 
-        // ── Systems ───────────────────────────────────────────────────────
-
-        void BuildSystems()
+        void Start()
         {
-            var go = new GameObject("== Statecraft Systems ==");
-
-            go.AddComponent<SimClock>();
-            go.AddComponent<EventLog>();
-            go.AddComponent<FactionRegistry>();
-            go.AddComponent<DiplomacySystem>();
-            go.AddComponent<MarketSystem>();
-            go.AddComponent<TradeRouteSystem>();
-            go.AddComponent<IntelSystem>();
-            go.AddComponent<EspionageSystem>();
-            go.AddComponent<EconomySystem>();
-            go.AddComponent<SelectionController>();
-            go.AddComponent<HUD>();
-        }
-
-        // ── Environment ───────────────────────────────────────────────────
-
-        void BuildEnvironment()
-        {
-            if (Object.FindAnyObjectByType<Light>() == null)
+            if (skipMenu)
             {
-                var lightGo = new GameObject("Sun");
-                var light = lightGo.AddComponent<Light>();
-                light.type      = LightType.Directional;
-                light.color     = new Color(1f, 0.96f, 0.9f);
-                light.intensity = 1.15f;
-                light.shadows   = LightShadows.Soft;
-                lightGo.transform.rotation = Quaternion.Euler(52f, 138f, 0f);
+                MatchSettings.playerCivId = devPlayerCivId;
+                MatchSettings.mapId       = devMapId;
+                MatchSettings.difficulty  = devDifficulty;
+                GameFlow.Instance.StartMatch();
             }
+        }
 
-            Spawner.SpawnGround(mapSize);
-
-            var cam = Camera.main;
-            if (cam == null)
+        void BuildCamera()
+        {
+            _cam = Camera.main;
+            if (_cam == null)
             {
                 var camGo = new GameObject("Main Camera") { tag = "MainCamera" };
-                cam = camGo.AddComponent<Camera>();
+                _cam = camGo.AddComponent<Camera>();
                 camGo.AddComponent<AudioListener>();
             }
-            cam.backgroundColor = new Color(0.05f, 0.06f, 0.08f);
-            cam.farClipPlane    = 900f;
-
-            var rig = cam.GetComponent<RTSCameraController>() ?? cam.gameObject.AddComponent<RTSCameraController>();
-            rig.mapExtent = mapSize * 0.5f;
-
-            RenderSettings.ambientLight = new Color(0.30f, 0.32f, 0.36f);
+            _cam.orthographic = false;
+            _cam.cullingMask = ~0;
+            _cam.cullingMask &= ~(1 << 30);   // the icon studio's layer
+            GraphicsSetup.ConfigureCamera(_cam);
         }
 
-        // ── Factions ──────────────────────────────────────────────────────
+        // ── Match lifecycle ───────────────────────────────────────────────
 
-        void BuildFactions()
+        public void TearDownMatch()
         {
-            var reg = FactionRegistry.Instance;
-            var civIds = new List<string> { playerCivId };
-            civIds.AddRange(opponentCivIds);
-
-            int count = civIds.Count;
-            var basePositions = new List<Vector3>();
-
-            for (int i = 0; i < count; i++)
-            {
-                float angle = (i / (float)count) * Mathf.PI * 2f;
-                basePositions.Add(new Vector3(Mathf.Cos(angle), 0f, Mathf.Sin(angle)) * baseRadius);
-            }
-
-            for (int i = 0; i < count; i++)
-            {
-                var civ = Content.Civ(civIds[i]) ?? Content.Civ("meridian");
-
-                var f = new Faction {
-                    id          = i,
-                    displayName = civ.displayName,
-                    civ         = civ,
-                    colour      = civ.colour,
-                    isHuman     = i == 0,
-                    stock       = Content.StartingStockpile,
-                    ageIndex    = 0,
-                };
-                reg.AddFaction(f);
-                if (i == 0) reg.localFactionId = f.id;
-
-                BuildStartingBase(f, basePositions[i]);
-
-                if (!f.isHuman)
-                {
-                    var aiGo = new GameObject($"AI [{f.displayName}]");
-                    var ai   = aiGo.AddComponent<AIController>();
-                    ai.factionId  = f.id;
-                    ai.aggression = Mathf.Clamp01(aiAggression + Random.Range(-0.15f, 0.15f));
-                    ai.greed      = Mathf.Clamp01(aiGreed + Random.Range(-0.15f, 0.15f));
-                }
-            }
-
-            // Contested Data sites in the middle. The mid-game map fight is over these.
-            for (int i = 0; i < neutralDataSites; i++)
-            {
-                float angle = (i / (float)neutralDataSites) * Mathf.PI * 2f + 0.4f;
-                var pos = new Vector3(Mathf.Cos(angle), 0f, Mathf.Sin(angle)) * (baseRadius * 0.32f);
-                Spawner.SpawnNode(ResourceKind.Data, pos, 900f);
-            }
-
-            // Point the camera at the human's base.
-            var cam = Camera.main;
-            var rig = cam != null ? cam.GetComponent<RTSCameraController>() : null;
-            if (rig != null)
-            {
-                cam.transform.position = basePositions[0] + new Vector3(0f, 55f, -45f);
-                rig.FocusOn(basePositions[0]);
-            }
-
-            EventLog.Post(LogChannel.System,
-                "Match started. Build an Exchange to trade and a Directorate to run operations.", -1);
+            if (MatchRoot != null) Destroy(MatchRoot.gameObject);
+            MatchRoot = null;
+            var rig = _cam != null ? _cam.GetComponent<RTSCamera>() : null;
+            if (rig != null) Destroy(rig);
+            Time.timeScale = 1f;
+            GameHud.MouseOverHud = false;
+            if (GraphicsSetup.Instance != null) GraphicsSetup.Instance.ApplyMenu();
         }
 
-        void BuildStartingBase(Faction f, Vector3 centre)
+        public void BuildMatch()
         {
-            var hq = Spawner.SpawnBuilding(f.id, "capitol", centre, complete: true);
-            if (hq != null) hq.rallyPoint = centre + new Vector3(0f, 0f, -8f);
+            var watch = System.Diagnostics.Stopwatch.StartNew();
+            MatchRoot = new GameObject("== Deterrence Era Match ==").transform;
 
-            // Material deposits ringing the base.
-            var nodes = new List<ResourceNode>();
-            for (int i = 0; i < materialDepositsPerBase; i++)
-            {
-                float angle = (i / (float)materialDepositsPerBase) * Mathf.PI * 2f + Random.Range(-0.2f, 0.2f);
-                var pos = centre + new Vector3(Mathf.Cos(angle), 0f, Mathf.Sin(angle)) * Random.Range(17f, 26f);
-                nodes.Add(Spawner.SpawnNode(ResourceKind.Materials, pos, 2200f));
-            }
+            var sys = new GameObject("== Systems ==");
+            sys.transform.SetParent(MatchRoot, false);
+            sys.AddComponent<SimClock>();
+            sys.AddComponent<EventLog>();
+            var match = sys.AddComponent<Match>();
+            int seed = fixedSeed != 0 ? fixedSeed : Random.Range(1, int.MaxValue);
+            match.Build(seed);
+            var w = match.world;
+            long tSim = watch.ElapsedMilliseconds;
 
-            // One Data site close to home so espionage is reachable without a fight.
-            var dataPos = centre + new Vector3(Random.Range(-1f, 1f), 0f, Random.Range(-1f, 1f)).normalized * 30f;
-            Spawner.SpawnNode(ResourceKind.Data, dataPos, 550f);
+            var look = MapLook.For(w.map.id);
+            GraphicsSetup.Instance.ApplyMap(look);
+            long tSky = watch.ElapsedMilliseconds;
 
-            for (int i = 0; i < startingWorkers; i++)
-            {
-                float angle = (i / (float)startingWorkers) * Mathf.PI * 2f;
-                var pos = centre + new Vector3(Mathf.Cos(angle), 0f, Mathf.Sin(angle)) * 7f;
-                var w = Spawner.SpawnUnit(f.id, "worker", pos) as WorkerUnit;
-                if (w != null && nodes.Count > 0) w.AssignTo(nodes[i % nodes.Count]);
-            }
+            var worldGo = new GameObject("== World ==");
+            worldGo.transform.SetParent(MatchRoot, false);
+            var terrain = worldGo.AddComponent<TerrainView>();
+            terrain.Build(w, look);
+            var fog = worldGo.AddComponent<FogOfWar>();
+            fog.Build(w, terrain.mesh);
+            var nodes = worldGo.AddComponent<NodeView>();
+            nodes.Build(w, look, fog);
+            var view = worldGo.AddComponent<WorldView>();
+            var fx = worldGo.AddComponent<FxView>();
+            fx.Build(w, view, fog);
+            view.Build(w, fog, fx);
+            long tWorld = watch.ElapsedMilliseconds;
+
+            IconFactory.RenderAll(ArtKit.Col(w.Human.colour));
+
+            var rig = _cam.GetComponent<RTSCamera>() ?? _cam.gameObject.AddComponent<RTSCamera>();
+            var me = w.Human;
+            rig.Init(w, me.startX, me.startZ - 3f);
+
+            var ctl = new GameObject("== Player ==");
+            ctl.transform.SetParent(MatchRoot, false);
+            var cmd = ctl.AddComponent<Commander>();
+            cmd.Init(w, view);
+            var hud = ctl.AddComponent<GameHud>();
+            hud.Init(w, cmd, view);
+
+            Debug.Log($"[Deterrence] Match ready in {watch.ElapsedMilliseconds} ms (sim {tSim}, sky {tSky - tSim}, world {tWorld - tSky}, icons {watch.ElapsedMilliseconds - tWorld}).");
         }
     }
 }
