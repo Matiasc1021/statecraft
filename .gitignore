@@ -47,3 +47,11 @@ desktop.ini
 # ── Local ─────────────────────────────────────────────────────────────
 .venv/
 __pycache__/
+
+# ── Local-only (never publish) ────────────────────────────────────────
+/Backups/
+/My project (5)/
+/Assets/Scripts/Editor/*.txt
+/Assets/Scripts/Editor/*.txt.meta
+.claude/
+.env

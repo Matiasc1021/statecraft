@@ -1,9 +1,9 @@
 using System.Collections.Generic;
 using UnityEngine;
 
-namespace Statecraft.Core
+namespace Deterrence.Core
 {
-    public enum LogChannel { Economy, Espionage, Military, Diplomacy, System }
+    public enum LogChannel { Economy, Tesseract, Military, Era, System, Espionage }
 
     public struct LogEntry
     {
@@ -13,13 +13,14 @@ namespace Statecraft.Core
         public Color      tint;
         /// <summary>Faction this entry is addressed to. -1 means everyone sees it.</summary>
         public int        audienceFactionId;
+        /// <summary>Where it happened (NaN = nowhere in particular). Space jumps the camera there.</summary>
+        public float      x, z;
     }
 
     /// <summary>
-    /// The player's feed. Espionage is only interesting if you can SEE the
-    /// consequences, so every system that changes someone's economy behind their
-    /// back reports here — to the perpetrator always, to the victim only if they
-    /// detected it.
+    /// The player's feed. An RTS is only readable if you can SEE who attacked
+    /// you, which missile is inbound and who just reached a new Era, so every
+    /// system reports here. Entries are addressed to one player or to everyone.
     /// </summary>
     public class EventLog : MonoBehaviour
     {
@@ -28,6 +29,8 @@ namespace Statecraft.Core
         public const int MaxEntries = 200;
         readonly List<LogEntry> _entries = new List<LogEntry>();
         public IReadOnlyList<LogEntry> Entries => _entries;
+        public float lastX, lastZ;
+        public bool  hasLast;
 
         void Awake()
         {
@@ -37,7 +40,7 @@ namespace Statecraft.Core
 
         void OnDestroy() { if (Instance == this) Instance = null; }
 
-        public static void Post(LogChannel channel, string text, int audienceFactionId = -1, Color? tint = null)
+        public static void Post(LogChannel channel, string text, int audienceFactionId = -1, Color? tint = null, float x = float.NaN, float z = float.NaN)
         {
             if (Instance == null) { Debug.Log($"[{channel}] {text}"); return; }
 
@@ -47,7 +50,9 @@ namespace Statecraft.Core
                 text              = text,
                 tint              = tint ?? DefaultTint(channel),
                 audienceFactionId = audienceFactionId,
+                x = x, z = z,
             });
+            if (!float.IsNaN(x)) { Instance.lastX = x; Instance.lastZ = z; Instance.hasLast = true; }
 
             if (Instance._entries.Count > MaxEntries)
                 Instance._entries.RemoveRange(0, Instance._entries.Count - MaxEntries);
@@ -58,9 +63,10 @@ namespace Statecraft.Core
             switch (c)
             {
                 case LogChannel.Economy:   return new Color(0.95f, 0.85f, 0.45f);
-                case LogChannel.Espionage: return new Color(0.72f, 0.55f, 0.95f);
+                case LogChannel.Tesseract: return new Color(0.72f, 0.55f, 0.95f);
                 case LogChannel.Military:  return new Color(0.95f, 0.45f, 0.40f);
-                case LogChannel.Diplomacy: return new Color(0.50f, 0.85f, 0.95f);
+                case LogChannel.Era:       return new Color(0.50f, 0.85f, 0.95f);
+                case LogChannel.Espionage: return new Color(0.55f, 0.95f, 0.60f);
                 default:                   return Color.white;
             }
         }
