@@ -4,7 +4,8 @@ using UnityEngine;
 namespace Deterrence.Core
 {
     /// <summary>
-    /// Procedural interface sounds — chiptune blips to match the 16-bit interface.
+    /// Procedural sounds: chiptune interface blips, and synthesised battlefield
+    /// sounds (shots, arcs, explosions, missile launches) attenuated by distance.
     /// There is no audio asset in the repo — every clip is synthesised once at first
     /// use — so "press Play on a fresh clone" keeps working. Replace with real clips by giving each Kind an AudioClip field.
     /// </summary>
@@ -17,6 +18,90 @@ namespace Deterrence.Core
 
         static AudioSource _source;
         static readonly Dictionary<Kind, AudioClip> _clips = new Dictionary<Kind, AudioClip>();
+
+        // ── World sounds ──────────────────────────────────────────────────
+
+        public enum WorldKind { Shot, Arc, Hit, Boom, BigBoom, Launch, Nuke }
+
+        static AudioSource _world;
+        static readonly Dictionary<WorldKind, AudioClip[]> _worldClips = new Dictionary<WorldKind, AudioClip[]>();
+        static readonly float[] _lastWorld = new float[7];
+
+        /// <summary>A battlefield sound, quieter the further it is from the camera. Rate-limited per kind.</summary>
+        public static void World(WorldKind k, Vector3 at, bool loud = false)
+        {
+            if (muted || !Application.isPlaying) return;
+            var cam = Camera.main;
+            float d = cam != null ? Vector3.Distance(cam.transform.position, at) : 30f;
+            float vol = loud ? Mathf.Clamp01(1.4f - d / 260f) : Mathf.Clamp01(1.2f - d / 90f);
+            if (vol <= 0.02f) return;
+            float minGap = k == WorldKind.Shot || k == WorldKind.Hit ? 0.045f : 0.12f;
+            if (Time.unscaledTime - _lastWorld[(int)k] < minGap) return;
+            _lastWorld[(int)k] = Time.unscaledTime;
+            if (_world == null)
+            {
+                var go = new GameObject("Deterrence World Sfx");
+                Object.DontDestroyOnLoad(go);
+                _world = go.AddComponent<AudioSource>();
+                _world.playOnAwake = false; _world.spatialBlend = 0f;
+            }
+            if (!_worldClips.TryGetValue(k, out var clips)) { clips = new AudioClip[3]; for (int i = 0; i < 3; i++) clips[i] = BuildWorld(k, i); _worldClips[k] = clips; }
+            _world.pitch = 1f;
+            _world.PlayOneShot(clips[Random.Range(0, clips.Length)], volume * vol * (k == WorldKind.Shot ? 0.35f : k == WorldKind.Hit ? 0.3f : 0.9f));
+        }
+
+        /// <summary>Synthesised from filtered noise and swept tones: zaps, thuds, rumbles.</summary>
+        static AudioClip BuildWorld(WorldKind k, int variant)
+        {
+            const int rate = 44100;
+            float len; switch (k) { case WorldKind.Shot: len = 0.12f; break; case WorldKind.Hit: len = 0.08f; break; case WorldKind.Arc: len = 0.35f; break;
+                                    case WorldKind.Boom: len = 0.6f; break; case WorldKind.BigBoom: len = 1.4f; break; case WorldKind.Launch: len = 2.2f; break; default: len = 3.5f; break; }
+            int n = (int)(len * rate);
+            var data = new float[n];
+            var rng = new System.Random(17 + (int)k * 31 + variant * 7);
+            float lp = 0f, lp2 = 0f, phase = 0f;
+            float cutoff = k == WorldKind.Nuke || k == WorldKind.BigBoom ? 0.02f : k == WorldKind.Boom ? 0.05f : 0.25f;
+            for (int i = 0; i < n; i++)
+            {
+                float t = i / (float)rate, u = t / len;
+                float noise = (float)rng.NextDouble() * 2f - 1f;
+                lp += (noise - lp) * cutoff; lp2 += (lp - lp2) * cutoff;
+                float s;
+                switch (k)
+                {
+                    case WorldKind.Shot:
+                    {
+                        float f = Mathf.Lerp(1800f + variant * 200f, 300f, Mathf.Sqrt(u));
+                        phase += f / rate;
+                        s = (Mathf.Repeat(phase, 1f) < 0.5f ? 0.5f : -0.5f) * Mathf.Pow(1f - u, 3f) + noise * 0.15f * Mathf.Pow(1f - u, 6f);
+                        break;
+                    }
+                    case WorldKind.Arc:
+                    {
+                        float f = 90f + 40f * Mathf.Sin(t * 70f);
+                        phase += f / rate;
+                        s = (Mathf.Sin(phase * Mathf.PI * 2f) * 0.6f + noise * 0.5f * (Mathf.Sin(t * 400f) > 0.3f ? 1f : 0.2f)) * Mathf.Pow(1f - u, 1.5f);
+                        break;
+                    }
+                    case WorldKind.Hit: s = noise * Mathf.Pow(1f - u, 4f) * 0.6f; break;
+                    case WorldKind.Launch:
+                        s = lp2 * 6f * Mathf.Min(1f, u * 6f) * Mathf.Pow(1f - u, 0.8f) + lp * 1.5f * Mathf.Pow(1f - u, 2f);
+                        break;
+                    default:
+                    {
+                        float attack = Mathf.Min(1f, t / 0.01f);
+                        float env = attack * Mathf.Pow(1f - u, k == WorldKind.Nuke ? 1.3f : 2.2f);
+                        phase += Mathf.Lerp(70f, 28f, u) / rate;
+                        s = (lp2 * (k == WorldKind.Boom ? 5f : 9f) + Mathf.Sin(phase * Mathf.PI * 2f) * 0.5f) * env;
+                        break;
+                    }
+                }
+                data[i] = Mathf.Clamp(s, -1f, 1f) * 0.6f;
+            }
+            var clip = AudioClip.Create("world_" + k + variant, n, 1, rate, false);
+            clip.SetData(data, 0);
+            return clip;
+        }
 
         public static void Play(Kind k)
         {

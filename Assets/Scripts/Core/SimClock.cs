@@ -7,15 +7,12 @@ namespace Deterrence.Core
     /// <summary>Execution order of simulation handlers within one tick. Lower runs first.</summary>
     public static class TickOrder
     {
-        public const int Population = 0;    // growth and gold first: everything else spends them
-        public const int Diplomacy  = 10;
-        public const int Combat     = 20;
-        public const int Transport  = 30;
-        public const int Structures = 40;
-        public const int Missiles   = 50;
-        public const int Tesseract  = 60;
-        public const int AI         = 70;
-        public const int Victory    = 80;
+        public const int Production = 0;    // counts, housing and queues first: units spawned here move this tick
+        public const int Units      = 10;   // movement, gathering, building, combat
+        public const int Missiles   = 20;
+        public const int Tesseract  = 30;
+        public const int AI         = 40;
+        public const int Victory    = 50;
     }
 
     /// <summary>

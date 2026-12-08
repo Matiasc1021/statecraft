@@ -5,322 +5,229 @@ namespace Deterrence.Sim
 {
     /// <summary>
     /// ── MISSILES ────────────────────────────────────────────────────────
-    /// What a Missile Silo is for. Four warheads of rising size and price —
-    /// Nuclear, Hydrogen, Thermonuclear and the MIRV, which splits over the whole
-    /// target nation and cannot be intercepted — plus the Tesseract's Dimensional
-    /// Strike, which needs no silo and no flight time.
-    ///
-    /// A blast returns land to nobody, kills the population living on it, wrecks
-    /// structures and leaves FALLOUT: for a minute the ground costs double to
-    /// take. SAM launchers shoot at missiles aimed near them; each kind has its
-    /// own chance to get through. Range is the whole map, as in OpenFront.
+    /// The Deterrence Era's late game. A Silo arms one missile at a time and can
+    /// launch it at any point on the map. Turrets near the impact point each get
+    /// one shot at it (except MIRVs and the Tesseract's Dimensional Strike). The
+    /// blast hurts everything inside it — including your own units.
     /// </summary>
     public static class MissileSystem
     {
-        public static long Cost(Player p, MissileKind kind) => (long)(Content.Missile(kind).cost * p.MissileCostMul);
+        static readonly List<Unit> _near = new List<Unit>();
+        static readonly List<(float x, float z, float at, MissileKind kind, int owner)> _pendingWarheads = new List<(float, float, float, MissileKind, int)>();
 
-        public static Structure FindSilo(World w, int playerId, int targetTile, out bool anySilo)
+        public static string LaunchError(World w, Building silo)
         {
-            Structure best = null; float bestD = 1e9f;
-            anySilo = false;
-            for (int i = 0; i < w.structures.Count; i++)
-            {
-                var s = w.structures[i];
-                if (s.owner != playerId || s.kind != StructureKind.MissileSilo || !s.Active) continue;
-                anySilo = true;
-                if (s.readyTick > w.tick) continue;
-                float d = w.Dist(s.tile, targetTile);
-                if (d < bestD) { bestD = d; best = s; }
-            }
-            return best;
-        }
-
-        /// <summary>Null when the launch is allowed, otherwise the reason shown on the button.</summary>
-        public static string LaunchError(World w, int playerId, MissileKind kind, int targetTile)
-        {
-            var p = w.P(playerId);
-            if (p == null || !p.alive || w.phase != Phase.Playing) return "Cannot launch now";
-            if (targetTile < 0 || targetTile >= w.terrain.Length) return "No target";
-            var def = Content.Missile(kind);
-            if (kind == MissileKind.Dimensional) return p.dimensionalCharges > 0 ? null : "Needs the Tesseract";
-            if (!def.listed) return "Not launchable";
-            bool any;
-            var silo = FindSilo(w, playerId, targetTile, out any);
-            if (!any) return "Build a Missile Silo first";
-            if (silo == null) return "Silos reloading";
-            if (p.gold < Cost(p, kind)) return "Need " + Fmt.Num(Cost(p, kind)) + " gold";
+            if (silo == null || silo.kind != BuildingKind.Silo || !silo.complete) return "Select a completed Missile Silo.";
+            if (silo.loaded < 0) return "No missile armed.";
             return null;
         }
 
-        public static string Launch(World w, int playerId, MissileKind kind, int targetTile)
+        public static string Launch(World w, Building silo, float x, float z)
         {
-            string err = LaunchError(w, playerId, kind, targetTile);
+            var err = LaunchError(w, silo);
             if (err != null) return err;
-            var p = w.P(playerId);
-            var def = Content.Missile(kind);
-            int victimId = w.owner[targetTile];
-            var victim = w.P(victimId);
-            p.missilesLaunched++;
-
-            if (kind == MissileKind.Dimensional)
-            {
-                p.dimensionalCharges--;
-                w.Log(SimChannel.Tesseract, p.name + " unleashed a DIMENSIONAL STRIKE" + (victim != null && victim != p ? " on " + victim.name : "") + ".", -1, true);
-                Detonate(w, targetTile, def, playerId);
-                return null;
-            }
-
-            bool any;
-            var silo = FindSilo(w, playerId, targetTile, out any);
-            p.gold -= Cost(p, kind);
-            silo.readyTick = w.tick + World.Ticks(def.siloCooldownSeconds / Math.Max(1, silo.level));
-            float seconds = Math.Max(Rules.MissileMinSeconds, w.Dist(silo.tile, targetTile) / (Rules.MissileSpeed * w.map.missileSpeedMul));
-            w.missiles.Add(new Missile {
-                id = w.NextId(), owner = playerId, kind = kind, fromTile = silo.tile, targetTile = targetTile, targetPlayer = victimId,
-                startTick = w.tick, arriveTick = w.tick + World.Ticks(seconds) });
-
-            if (victim != null && victim != p)
-            {
-                if (victim.relation != null) victim.relation[playerId] -= 40f;
-                w.Log(SimChannel.Military, "INCOMING: " + p.name + " launched a " + def.displayName + " at you!", victimId, true);
-            }
-            if (kind == MissileKind.Mirv)
-                w.Log(SimChannel.Military, p.name + " launched a MIRV" + (victim != null ? " at " + victim.name : "") + ".", -1, true);
+            var kind = (MissileKind)silo.loaded;
+            silo.loaded = -1;
+            Fire(w, silo.owner, kind, silo.x, silo.z, x, z, silo.id);
             return null;
         }
 
-        /// <summary>Where a missile is right now, in tile coordinates, with a little arc for the view.</summary>
-        public static void Position(World w, Missile m, out float x, out float y, out float u)
+        public static string Dimensional(World w, int owner, float x, float z)
         {
-            u = m.arriveTick <= m.startTick ? 1f : (w.tick - m.startTick) / (float)(m.arriveTick - m.startTick);
-            if (u < 0f) u = 0f; else if (u > 1f) u = 1f;
-            x = w.X(m.fromTile) + (w.X(m.targetTile) - w.X(m.fromTile)) * u;
-            y = w.Y(m.fromTile) + (w.Y(m.targetTile) - w.Y(m.fromTile)) * u;
+            var p = w.P(owner);
+            if (p == null || p.dimensionalCharges <= 0) return "No Dimensional Strike charge. Claim the Tesseract first.";
+            p.dimensionalCharges--;
+            Fire(w, owner, MissileKind.Dimensional, x, z, x, z, 0);
+            return null;
+        }
+
+        static void Fire(World w, int owner, MissileKind kind, float sx, float sz, float tx, float tz, int siloId)
+        {
+            var p = w.P(owner);
+            float dist = MathS.Dist(sx, sz, tx, tz);
+            float dur = kind == MissileKind.Dimensional ? 1.2f
+                      : Math.Max(Rules.MissileMinSeconds, dist / (Rules.MissileSpeed * w.map.missileSpeedMul));
+            w.missiles.Add(new Missile { owner = owner, kind = kind, sx = sx, sz = sz, tx = tx, tz = tz, duration = dur, siloId = siloId });
+            p.missilesLaunched++;
+            w.Fx(new FxEvent { kind = FxKind.MissileLaunch, owner = owner, x = sx, z = sz, tx = tx, tz = tz, radius = dur, variant = (int)kind });
+            var def = Content.Missile(kind);
+            w.Post(SimChannel.Military, p.name + " launched a " + def.displayName + "! Impact in " + Math.Ceiling(dur) + "s.", -1, true, tx, tz);
         }
 
         public static void Tick(World w)
         {
-            if (w.phase != Phase.Playing) return;
-
             for (int i = w.missiles.Count - 1; i >= 0; i--)
             {
                 var m = w.missiles[i];
-                var def = Content.Missile(m.kind);
-                if (def.samHitChance > 0f && TryIntercept(w, m, def)) { w.missiles.RemoveAt(i); continue; }
-                if (w.tick < m.arriveTick) continue;
+                m.t += World.Dt;
+                if (m.t < m.duration) continue;
                 w.missiles.RemoveAt(i);
-                if (m.kind == MissileKind.Mirv) Split(w, m);
-                else Detonate(w, m.targetTile, def, m.owner);
+                Arrive(w, m);
             }
-
-            // Fallout cools once a second.
-            if (w.tick % World.TicksPerSecond == 0 && w.falloutTiles.Count > 0)
+            for (int i = _pendingWarheads.Count - 1; i >= 0; i--)
             {
-                int step = (int)Rules.FalloutDecay;
-                for (int i = w.falloutTiles.Count - 1; i >= 0; i--)
-                {
-                    int t = w.falloutTiles[i];
-                    int v = w.fallout[t] - step;
-                    if (v <= 0)
-                    {
-                        w.fallout[t] = 0;
-                        w.falloutTiles[i] = w.falloutTiles[w.falloutTiles.Count - 1];
-                        w.falloutTiles.RemoveAt(w.falloutTiles.Count - 1);
-                    }
-                    else w.fallout[t] = (byte)v;
-                    if (v <= 0 || (w.tick / World.TicksPerSecond) % 4 == 0) w.MarkDirty(t);
-                }
+                var h = _pendingWarheads[i];
+                if (w.Time < h.at) continue;
+                _pendingWarheads.RemoveAt(i);
+                Blast(w, h.owner, h.kind, h.x, h.z, Content.Missile(h.kind).radius);
             }
         }
 
-        // ── SAM ───────────────────────────────────────────────────────────
+        public static void ClearPending() => _pendingWarheads.Clear();
 
-        static bool TryIntercept(World w, Missile m, MissileDef def)
+        static void Arrive(World w, Missile m)
         {
-            float x, y, u;
-            Position(w, m, out x, out y, out u);
-            for (int i = 0; i < w.structures.Count; i++)
+            var def = Content.Missile(m.kind);
+            if (def.interceptChance > 0f)
             {
-                var s = w.structures[i];
-                if (s.kind != StructureKind.SamLauncher || !s.Active || s.readyTick > w.tick) continue;
-                if (s.owner == m.owner || w.Allied(s.owner, m.owner)) continue;
-                if (m.samTried.Contains(s.id)) continue;
-                // A SAM only fires at what threatens its own neighbourhood.
-                if (w.Dist(s.tile, m.targetTile) > Rules.SamRange) continue;
-                float dx = w.X(s.tile) - x, dy = w.Y(s.tile) - y;
-                if (dx * dx + dy * dy > Rules.SamRange * Rules.SamRange) continue;
-
-                m.samTried.Add(s.id);
-                s.readyTick = w.tick + World.Ticks(Rules.SamCooldownSeconds / Math.Max(1, s.level));
-                if (!w.rng.Chance(def.samHitChance)) continue;
-
-                var owner = w.P(s.owner); var launcher = w.P(m.owner);
-                if (owner != null) owner.missilesIntercepted++;
-                w.Log(SimChannel.Military, (owner != null ? owner.name : "A SAM") + " shot down a " + def.displayName + (launcher != null ? " from " + launcher.name : "") + ".", -1);
-                w.blasts.Add(new Blast { tile = w.Idx((int)x, (int)y), radius = 2f, kind = MissileKind.MirvWarhead });
-                return true;
+                foreach (var b in w.buildings)
+                {
+                    if (b.kind != BuildingKind.Turret || !b.complete || !w.Enemies(b.owner, m.owner)) continue;
+                    if (World.EdgeDistance(m.tx, m.tz, b) > Rules.InterceptRange) continue;
+                    if (!w.rng.Chance(def.interceptChance)) continue;
+                    w.Fx(new FxEvent { kind = FxKind.Intercept, owner = b.owner, x = b.x, z = b.z, tx = m.tx, tz = m.tz, variant = (int)m.kind });
+                    w.Post(SimChannel.Military, w.NameOf(b.owner) + "'s turret shot down a " + def.displayName + ".", -1, true, m.tx, m.tz);
+                    return;
+                }
             }
-            return false;
+            if (def.warheads > 1)
+            {
+                for (int k = 0; k < def.warheads; k++)
+                {
+                    float a = w.rng.Range(0f, (float)Math.PI * 2f), r = (float)Math.Sqrt(w.rng.Next()) * def.scatter;
+                    _pendingWarheads.Add((m.tx + (float)Math.Cos(a) * r, m.tz + (float)Math.Sin(a) * r, w.Time + k * 0.25f, m.kind, m.owner));
+                }
+                return;
+            }
+            Blast(w, m.owner, m.kind, m.tx, m.tz, def.radius);
         }
 
-        // ── MIRV ──────────────────────────────────────────────────────────
-
-        static void Split(World w, Missile m)
+        /// <summary>Full damage inside 40% of the radius, fading to a quarter at the edge.</summary>
+        static void Blast(World w, int owner, MissileKind kind, float x, float z, float radius)
         {
-            var victim = w.P(m.targetPlayer);
-            bool nation = victim != null && victim.alive && victim.tiles > 0;
-            int count = nation ? victim.tiles / Rules.MirvTilesPerWarhead : Rules.MirvMinWarheads;
-            if (count < Rules.MirvMinWarheads) count = Rules.MirvMinWarheads;
-            if (count > Rules.MirvMaxWarheads) count = Rules.MirvMaxWarheads;
-            for (int k = 0; k < count; k++)
+            var def = Content.Missile(kind);
+            w.Fx(new FxEvent { kind = FxKind.MissileImpact, owner = owner, x = x, z = z, radius = radius, variant = (int)kind });
+            w.RebuildBuckets();
+            w.UnitsNear(x, z, radius + 1f, _near);
+            foreach (var u in _near.ToArray())
             {
-                int t = nation ? RandomTileOf(w, victim.id) : -1;
-                if (t < 0)
-                {
-                    int x = w.X(m.targetTile) + w.rng.Range(-24, 25), y = w.Y(m.targetTile) + w.rng.Range(-24, 25);
-                    if (!w.InBounds(x, y)) continue;
-                    t = w.Idx(x, y);
-                }
-                w.missiles.Add(new Missile {
-                    id = w.NextId(), owner = m.owner, kind = MissileKind.MirvWarhead, fromTile = m.targetTile, targetTile = t, targetPlayer = m.targetPlayer,
-                    startTick = w.tick, arriveTick = w.tick + World.Ticks(Rules.MirvWarheadSeconds) + w.rng.Range(0, 8) });
+                float d = MathS.Dist(u.x, u.z, x, z);
+                if (d > radius + u.Radius) continue;
+                UnitSystem.Damage(w, u, def.unitDamage * Falloff(d, radius), owner, 0);
+            }
+            foreach (var b in w.buildings.ToArray())
+            {
+                float d = World.EdgeDistance(x, z, b);
+                if (d > radius) continue;
+                UnitSystem.Damage(w, b, def.buildingDamage * Falloff(d, radius), owner, 0);
             }
         }
 
-        /// <summary>A uniformly random tile of a player (rejection sampling, falling back to its border).</summary>
-        public static int RandomTileOf(World w, int playerId)
+        static float Falloff(float d, float r)
         {
-            var p = w.P(playerId);
-            if (p == null || p.tiles <= 0) return -1;
-            for (int i = 0; i < 60; i++)
-            {
-                int t = w.rng.Range(0, w.owner.Length);
-                if (w.owner[t] == playerId) return t;
-            }
-            if (p.border.Count == 0) return -1;
-            int pick = w.rng.Range(0, p.border.Count);
-            foreach (int b in p.border) if (pick-- == 0) return b;
-            return -1;
-        }
-
-        // ── Blast ─────────────────────────────────────────────────────────
-
-        public static void Detonate(World w, int tile, MissileDef def, int launcherId)
-        {
-            int cx = w.X(tile), cy = w.Y(tile);
-            int R = (int)Math.Ceiling(def.outerRadius);
-            var lost = new int[w.players.Count];
-            for (int y = cy - R; y <= cy + R; y++)
-                for (int x = cx - R; x <= cx + R; x++)
-                {
-                    if (!w.InBounds(x, y)) continue;
-                    float d = (float)Math.Sqrt((x - cx) * (x - cx) + (y - cy) * (y - cy));
-                    if (d > def.outerRadius) continue;
-                    if (d > def.innerRadius && !w.rng.Chance(1f - (d - def.innerRadius) / Math.Max(0.01f, def.outerRadius - def.innerRadius))) continue;
-                    int t = w.Idx(x, y);
-                    if (!w.IsLand(t)) continue;
-
-                    int o = w.owner[t];
-                    if (o > 0)
-                    {
-                        var v = w.players[o];
-                        if (v.tiles > 0)
-                        {
-                            v.troops  -= v.troops  / v.tiles * Rules.NukeKillMul;
-                            v.workers -= v.workers / v.tiles * Rules.NukeKillMul;
-                            if (v.troops < 0) v.troops = 0;
-                            if (v.workers < 0) v.workers = 0;
-                        }
-                        v.tilesLost++; lost[o]++;
-                        w.SetOwner(t, 0);
-                    }
-                    StructureSystem.OnTileDestroyed(w, t);
-                    if (w.fallout[t] == 0) w.falloutTiles.Add(t);
-                    w.fallout[t] = 255;
-                    w.MarkDirty(t);
-                }
-            w.blasts.Add(new Blast { tile = tile, radius = def.outerRadius, kind = def.kind });
-
-            var launcher = w.P(launcherId);
-            for (int o = 1; o < lost.Length; o++)
-            {
-                if (lost[o] == 0) continue;
-                var v = w.players[o];
-                if (o != launcherId)
-                {
-                    if (v.relation != null) v.relation[launcherId] -= 50f;
-                    v.lastAttackedBy = launcherId; v.lastAttackedTick = w.tick;
-                    if (w.Allied(o, launcherId)) DiplomacySystem.Break(w, launcherId, o);
-                    if (def.kind != MissileKind.MirvWarhead || lost[o] > 20)
-                        w.Log(SimChannel.Military, def.displayName + (launcher != null ? " from " + launcher.name : "") + " hit you: " + lost[o] + " tiles lost.", o, true);
-                }
-                if (v.alive && v.tiles <= 0) CombatSystem.Eliminate(w, v, launcherId);
-            }
+            float t = MathS.Clamp01(d / Math.Max(0.1f, r));
+            return t < 0.4f ? 1f : MathS.Lerp(1f, 0.25f, (t - 0.4f) / 0.6f);
         }
     }
 
     /// <summary>
     /// ── TESSERACT ───────────────────────────────────────────────────────
-    /// A fragment of four-dimensional space. It is NOT in every match: each match
-    /// rolls once against Rules.TesseractSpawnChance (36%). When it is, it
-    /// surfaces on a random tile some minutes in, everyone is told where, and
-    /// whoever holds that tile for Rules.TesseractHoldSeconds claims it — one
-    /// Dimensional Strike that needs no silo and that no SAM can stop.
+    /// Rolled once per match (36%). Between minutes 4 and 7 it appears near the
+    /// map centre. Keep units next to it, with no enemy units next to it, for 20
+    /// seconds and it is yours: one Dimensional Strike — instant, unstoppable,
+    /// anywhere on the map. Contesting it pauses the count; leaving resets it.
     /// </summary>
     public static class TesseractSystem
     {
+        static readonly List<Unit> _near = new List<Unit>();
+
+        public static void Init(World w)
+        {
+            var t = w.tesseract;
+            t.inMatch = w.rng.Chance(Rules.TesseractSpawnChance);
+            t.spawnAt = w.rng.Range(Rules.TesseractMinSeconds, Rules.TesseractMaxSeconds);
+            // Near the centre, on open ground.
+            for (int tries = 0; tries < 200; tries++)
+            {
+                float a = w.rng.Range(0f, (float)Math.PI * 2f), r = w.rng.Range(0f, w.W * 0.12f);
+                float x = w.W * 0.5f + (float)Math.Cos(a) * r, z = w.H * 0.5f + (float)Math.Sin(a) * r;
+                if (w.Passable((int)x, (int)z) && w.Passable((int)x + 1, (int)z) && w.Passable((int)x, (int)z + 1)) { t.x = (int)x + 0.5f; t.z = (int)z + 0.5f; return; }
+            }
+            t.x = w.W * 0.5f; t.z = w.H * 0.5f;
+        }
+
         public static void Tick(World w)
         {
-            if (w.phase != Phase.Playing) return;
-            var ts = w.tesseract;
-            if (!ts.inMatch || ts.claimed) return;
-
-            if (!ts.present)
+            var t = w.tesseract;
+            if (!t.inMatch || t.claimed) return;
+            if (!t.present)
             {
-                if (w.tick < ts.spawnTick) return;
-                int pick = -1;
-                for (int i = 0; i < 400 && pick < 0; i++)          // prefer land nobody holds yet
-                {
-                    int t = w.rng.Range(0, w.terrain.Length);
-                    if (w.IsLand(t) && w.owner[t] == 0) pick = t;
-                }
-                // Otherwise a contested spot: a border tile that faces another player.
-                for (int i = 0; i < 4000 && pick < 0; i++)
-                {
-                    int t = w.rng.Range(0, w.terrain.Length);
-                    if (!w.IsLand(t) || !w.isBorder[t]) continue;
-                    int x = t % w.W, y = t / w.W;
-                    for (int d = 0; d < 4 && pick < 0; d++)
-                    {
-                        int o2 = w.owner[(y + World.DY[d]) * w.W + x + World.DX[d]];
-                        if (o2 > 0 && o2 != w.owner[t]) pick = t;
-                    }
-                }
-                for (int i = 0; i < 4000 && pick < 0; i++)
-                {
-                    int t = w.rng.Range(0, w.terrain.Length);
-                    if (w.IsLand(t)) pick = t;
-                }
-                if (pick < 0) { ts.inMatch = false; return; }
-                ts.tile = pick; ts.present = true; ts.holder = 0; ts.holdTicks = 0;
-                w.MarkDirty(pick);
-                w.Log(SimChannel.Tesseract, "A TESSERACT has surfaced. Hold its tile for " + (int)Rules.TesseractHoldSeconds + " s to claim a Dimensional Strike.", -1, true);
+                if (w.Time < t.spawnAt) return;
+                t.present = true;
+                w.Fx(new FxEvent { kind = FxKind.Tesseract, x = t.x, z = t.z, variant = 0 });
+                w.Post(SimChannel.Tesseract, "A TESSERACT has appeared near the centre of the map. Hold it for " + Rules.TesseractHoldSeconds + "s to claim a Dimensional Strike.", -1, true, t.x, t.z);
                 return;
             }
 
-            int o = w.owner[ts.tile];
-            if (o == 0) { ts.holder = 0; ts.holdTicks = 0; return; }
-            if (o != ts.holder)
+            w.UnitsNear(t.x, t.z, Rules.TesseractRadius, _near);
+            int owner = -1; bool contested = false;
+            foreach (var u in _near)
             {
-                ts.holder = o; ts.holdTicks = 0;
-                w.Log(SimChannel.Tesseract, w.P(o).name + " has seized the Tesseract site.", -1, o != w.humanId);
+                if (owner == -1) owner = u.owner;
+                else if (u.owner != owner) { contested = true; break; }
             }
-            if (++ts.holdTicks < World.Ticks(Rules.TesseractHoldSeconds)) return;
+            if (owner == -1) { t.holder = -1; t.hold = 0f; return; }
+            if (contested) return;
+            if (owner != t.holder)
+            {
+                t.holder = owner; t.hold = 0f;
+                w.Post(SimChannel.Tesseract, w.NameOf(owner) + " is channelling the Tesseract.", -1, true, t.x, t.z);
+            }
+            t.hold += World.Dt;
+            if (t.hold < Rules.TesseractHoldSeconds) return;
 
-            ts.claimed = true; ts.present = false; ts.claimedBy = o;
-            w.P(o).dimensionalCharges++;
-            w.MarkDirty(ts.tile);
-            w.Log(SimChannel.Tesseract, w.P(o).name + " has claimed the Tesseract and holds a Dimensional Strike.", -1, true);
+            t.claimed = true; t.present = false; t.claimedBy = owner;
+            w.P(owner).dimensionalCharges++;
+            w.Fx(new FxEvent { kind = FxKind.Tesseract, x = t.x, z = t.z, owner = owner, variant = 1 });
+            w.Post(SimChannel.Tesseract, w.NameOf(owner) + " has claimed the Tesseract and holds a Dimensional Strike.", -1, true, t.x, t.z);
+        }
+    }
+
+    /// <summary>
+    /// ── VICTORY ─────────────────────────────────────────────────────────
+    /// Conquest: a civilisation with no buildings and no Drones left is out (its
+    /// stragglers disband). Last one standing wins.
+    /// </summary>
+    public static class VictorySystem
+    {
+        public static void Tick(World w)
+        {
+            if (w.phase == Phase.Over || w.tick % 10 != 0) return;
+            foreach (var p in w.players)
+            {
+                if (!p.alive) continue;
+                bool hasBuilding = false;
+                foreach (var b in w.buildings) if (b.owner == p.id) { hasBuilding = true; break; }
+                bool alive = !p.resigned && (hasBuilding || p.unitCount[(int)UnitKind.Drone] > 0);
+                if (alive) continue;
+                p.alive = false; p.eliminatedAt = w.Time;
+                foreach (var u in w.units.ToArray()) if (u.owner == p.id) UnitSystem.Kill(w, u, -1);
+                foreach (var b in w.buildings.ToArray()) if (b.owner == p.id) UnitSystem.Kill(w, b, -1);
+                w.Post(SimChannel.System, p.name + (p.resigned ? " has resigned." : " has been eliminated."), -1, true);
+            }
+            int aliveCount = 0, last = -1;
+            foreach (var p in w.players) if (p.alive) { aliveCount++; last = p.id; }
+            var human = w.Human;
+            if (aliveCount <= 1)
+            {
+                w.phase = Phase.Over; w.winnerId = last;
+                w.endReason = last >= 0 ? w.NameOf(last) + " is the last civilisation standing." : "No civilisation survived.";
+            }
+            else if (human != null && !human.alive)
+            {
+                w.phase = Phase.Over; w.winnerId = -1;
+                w.endReason = human.resigned ? "You resigned." : "Your last building and Drone fell.";
+            }
         }
     }
 }

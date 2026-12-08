@@ -1,5 +1,4 @@
 using System;
-using System.Collections.Generic;
 
 namespace Deterrence.Sim
 {
@@ -26,36 +25,36 @@ namespace Deterrence.Sim
         public bool  Chance(float p) => Next() < p;
     }
 
-    /// <summary>Min-heap of (priority, tile). The attack front pops the cheapest tile next.</summary>
-    public sealed class TileHeap
+    /// <summary>Binary min-heap of (priority, int). Used by the pathfinder.</summary>
+    public sealed class MinHeap
     {
-        float[] _p = new float[64];
-        int[]   _t = new int[64];
+        float[] _p = new float[256];
+        int[]   _v = new int[256];
         public int Count { get; private set; }
 
         public void Clear() { Count = 0; }
 
-        public void Push(float priority, int tile)
+        public void Push(float priority, int value)
         {
-            if (Count == _p.Length) { Array.Resize(ref _p, Count * 2); Array.Resize(ref _t, Count * 2); }
+            if (Count == _p.Length) { Array.Resize(ref _p, Count * 2); Array.Resize(ref _v, Count * 2); }
             int i = Count++;
             while (i > 0)
             {
                 int parent = (i - 1) >> 1;
                 if (_p[parent] <= priority) break;
-                _p[i] = _p[parent]; _t[i] = _t[parent];
+                _p[i] = _p[parent]; _v[i] = _v[parent];
                 i = parent;
             }
-            _p[i] = priority; _t[i] = tile;
+            _p[i] = priority; _v[i] = value;
         }
 
-        public int Pop(out float priority)
+        public int Pop()
         {
-            int top = _t[0]; priority = _p[0];
+            int top = _v[0];
             Count--;
             if (Count > 0)
             {
-                float p = _p[Count]; int t = _t[Count];
+                float p = _p[Count]; int v = _v[Count];
                 int i = 0;
                 while (true)
                 {
@@ -63,20 +62,20 @@ namespace Deterrence.Sim
                     if (c >= Count) break;
                     if (c + 1 < Count && _p[c + 1] < _p[c]) c++;
                     if (_p[c] >= p) break;
-                    _p[i] = _p[c]; _t[i] = _t[c];
+                    _p[i] = _p[c]; _v[i] = _v[c];
                     i = c;
                 }
-                _p[i] = p; _t[i] = t;
+                _p[i] = p; _v[i] = v;
             }
             return top;
         }
     }
 
-    /// <summary>Value noise, enough for coastlines and mountain ranges.</summary>
+    /// <summary>Seeded value noise for map generation (the view has its own for textures).</summary>
     public sealed class Noise2
     {
         readonly float[] _g;
-        const int N = 64;
+        const int N = 128;
 
         public Noise2(Rng rng)
         {
@@ -95,10 +94,38 @@ namespace Deterrence.Sim
             return a + (b - a) * fx + (c - a) * fy + (a - b - c + d) * fx * fy;
         }
 
-        /// <summary>Three octaves, result roughly 0..1.</summary>
+        /// <summary>Four octaves, result roughly 0..1.</summary>
         public float Fbm(float x, float y)
         {
-            return Sample(x, y) * 0.55f + Sample(x * 2.1f + 17f, y * 2.1f + 5f) * 0.30f + Sample(x * 4.3f + 3f, y * 4.3f + 29f) * 0.15f;
+            return Sample(x, y) * 0.5f + Sample(x * 2.03f + 17f, y * 2.03f + 5f) * 0.27f
+                 + Sample(x * 4.1f + 3f, y * 4.1f + 29f) * 0.15f + Sample(x * 8.3f + 41f, y * 8.3f + 7f) * 0.08f;
         }
+
+        /// <summary>Ridged: 1 on the creases, 0 far from them. Good for crevasses and ridgelines.</summary>
+        public float Ridge(float x, float y)
+        {
+            float n = Sample(x, y) * 0.65f + Sample(x * 2.1f + 9f, y * 2.1f + 31f) * 0.35f;
+            return 1f - Math.Abs(n * 2f - 1f);
+        }
+    }
+
+    public static class Fmt
+    {
+        public static string Int(float v) => ((int)Math.Round(v)).ToString();
+
+        public static string Time(float seconds)
+        {
+            int s = (int)seconds;
+            return (s / 60).ToString("00") + ":" + (s % 60).ToString("00");
+        }
+    }
+
+    public static class MathS
+    {
+        public static float Clamp(float v, float a, float b) => v < a ? a : v > b ? b : v;
+        public static float Clamp01(float v) => v < 0f ? 0f : v > 1f ? 1f : v;
+        public static float Dist(float ax, float az, float bx, float bz) { float dx = ax - bx, dz = az - bz; return (float)Math.Sqrt(dx * dx + dz * dz); }
+        public static float Dist2(float ax, float az, float bx, float bz) { float dx = ax - bx, dz = az - bz; return dx * dx + dz * dz; }
+        public static float Lerp(float a, float b, float t) => a + (b - a) * t;
     }
 }

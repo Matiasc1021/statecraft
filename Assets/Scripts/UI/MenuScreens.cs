@@ -6,8 +6,8 @@ using Deterrence.Sim;
 namespace Deterrence.UI
 {
     /// <summary>
-    /// Title screen, match setup (civilisation, battlefield, era), How to Play,
-    /// pause menu and the end-of-match report — in the 16-bit pixel kit. Lives on
+    /// Title screen, match setup (civilisation, battlefield, rivals, difficulty)
+    /// and How to Play — the 16-bit part of the game. In-match screens are HD (GameHud). Lives on
     /// the persistent bootstrap object, draws on top of everything (GUI.depth -10)
     /// and swallows input while open.
     ///
@@ -59,19 +59,7 @@ namespace Deterrence.UI
                 else                            DrawSetup(flow);
                 Crt(0.10f);
             }
-            else if (flow.state == GameFlow.State.Ended)
-            {
-                HudPaint.Fill(new Rect(0f, 0f, W, H), new Color(0.02f, 0f, 0.06f, 0.72f));
-                if (flow.helpOpen) DrawHelp(flow); else DrawEnd(flow);
-                Crt(0.08f);
-            }
-            else if (flow.pauseMenuOpen)
-            {
-                HudPaint.Fill(new Rect(0f, 0f, W, H), new Color(0.02f, 0f, 0.06f, 0.6f));
-                if (flow.helpOpen) DrawHelp(flow); else DrawPause(flow);
-                Crt(0.08f);
-            }
-            else open = false;
+            else open = false;   // in-match menus are the HD GameHud's
 
             if (open) HandleKeys(flow);
             if (open && (Event.current.isMouse || Event.current.type == EventType.ScrollWheel)) Event.current.Use();
@@ -205,7 +193,7 @@ namespace Deterrence.UI
                                       outline = true, outlineColor = HudPaint.Void };
             Centered(y, "— Five civilisations · one dark forest —", sub);
             y += PixelText.CapHeight(sub) + 12f;
-            Centered(y, "A territory war of troops, gold and missiles", TextStyle.Body.With(HudPaint.Lighten(HudPaint.Muted, 0.25f)).Upper().Spaced(1).Outlined(HudPaint.Void));
+            Centered(y, "Gather  ·  build  ·  advance four Eras  ·  conquer", TextStyle.Body.With(HudPaint.Lighten(HudPaint.Muted, 0.25f)).Upper().Spaced(1).Outlined(HudPaint.Void));
 
             if (Mathf.Repeat(t * 1.3f, 1f) < 0.62f)
             {
@@ -255,8 +243,9 @@ namespace Deterrence.UI
             Px.Space(6f);
             DrawDifficulty();
             Px.Space(6f);
-            var map = Content.Map(MatchSettings.mapId) ?? Content.Maps[0];
-            Px.Label($"You vs {Content.Civs.Count - 1} rival civilisations and {map.bots} small powers  ·  win by holding {Rules.WinLandShare * 100f:0}% of all land  ·  a Tesseract appears in {Rules.TesseractSpawnChance * 100f:0}% of matches",
+            DrawRivals();
+            Px.Space(6f);
+            Px.Label($"You vs {MatchSettings.rivals} rival civilisation{(MatchSettings.rivals == 1 ? "" : "s")}  ·  conquest: destroy every rival building and Drone  ·  a Tesseract appears in {Rules.TesseractSpawnChance * 100f:0}% of matches",
                      TextStyle.Muted.Upper());
             Px.Space(8f);
 
@@ -400,7 +389,7 @@ namespace Deterrence.UI
 
         void DrawDifficulty()
         {
-            Px.Header("Era", HudPaint.Magenta);
+            Px.Header("Difficulty", HudPaint.Magenta);
             var st = TextStyle.Body.Bolded().Upper();
             GUILayout.BeginHorizontal();
             DifficultyDef chosen = null;
@@ -441,6 +430,23 @@ namespace Deterrence.UI
             HudPaint.Bar(new Rect((W - bw) * 0.5f, y, bw, 10f), 0.72f, HudPaint.Cyan);
         }
 
+        void DrawRivals()
+        {
+            Px.Header("Rivals", HudPaint.Cyan);
+            var st = TextStyle.Body.Bolded().Upper();
+            GUILayout.BeginHorizontal();
+            for (int n = 1; n < Content.Civs.Count; n++)
+            {
+                bool on = MatchSettings.rivals == n;
+                int k = n;
+                if (Px.Select(on, n + (n == 1 ? " rival" : " rivals"), 0f, st, HudPaint.Cyan) && !on)
+                    Do(() => { MatchSettings.rivals = k; Sfx.Play(Sfx.Kind.Click); });
+                Px.Space(6f);
+            }
+            GUILayout.FlexibleSpace();
+            GUILayout.EndHorizontal();
+        }
+
         // ── How to play ───────────────────────────────────────────────────
 
         void DrawHelp(GameFlow flow)
@@ -456,41 +462,22 @@ namespace Deterrence.UI
             if (scroll) _helpScroll = Px.BeginScroll(_helpScroll, bodyH);
             GUILayout.BeginVertical();
 
-            var city = Content.Structure(StructureKind.City); var port = Content.Structure(StructureKind.Port);
-            var post = Content.Structure(StructureKind.DefensePost); var silo = Content.Structure(StructureKind.MissileSilo);
-            var sam = Content.Structure(StructureKind.SamLauncher);
-
-            Section("Goal",
-                $"Own {Rules.WinLandShare * 100f:0}% of all land, or be the last civilisation standing. Lose every tile and you are out.");
-            Section("Population: troops and workers",
-                "You have one population that grows toward a cap set by your land and your cities. The first slider splits it: " +
-                "TROOPS attack and defend, WORKERS earn gold. Growth is fastest around half the cap, so troops you send away grow back.");
-            Section("Attacking",
-                "LEFT CLICK a neighbour (or unclaimed land) to attack with the share of troops on the second slider. The attack eats their border tile by tile " +
-                "until the troops run out. It advances faster on a long front and with better odds, and costs more on highland and mountain and against dense defenders. " +
-                $"Clicking land you do not touch sends a transport across the void (up to {Rules.MaxTransports} at once). Opposing attacks cancel troop for troop. " +
-                $"Retreating gives back {(1f - Rules.RetreatLoss) * 100f:0}% of the troops still fighting.");
-            Section("Structures (right click your land)",
-                $"{city.displayName} {Fmt.Num(city.baseCost)}: {city.description}.  {port.displayName} {Fmt.Num(port.baseCost)}: {port.description}.  " +
-                $"{post.displayName} {Fmt.Num(post.baseCost)}: {post.description}.  {silo.displayName} {Fmt.Num(silo.baseCost)}: {silo.description}.  " +
-                $"{sam.displayName} {Fmt.Num(sam.baseCost)}: {sam.description}.  Each extra one of a kind costs more. Capture a tile and its structure is yours.");
+            Section("Goal", "Destroy every building and Drone of every rival civilisation. The last civilisation standing wins.");
+            Section("Economy",
+                "Drones gather Biomass (Bio Blooms, then Hydro Farms), Alloy (Alloy Spire forests), Energy (veins) and Exotic Matter (clusters) and carry it to a drop-off: " +
+                "the Command Nexus takes everything, the Refinery Alloy, the Extractor Hub Energy and Exotic, the Bio Dome Biomass. Habitats raise your population cap.");
+            string eras = "";
+            for (int i = 1; i < 4; i++) { var e = Content.Eras[i]; eras += e.roman + " " + e.displayName + ": " + e.cost + ", needs " + e.buildingsRequired + " different buildings.  "; }
+            Section("Four Eras", "Advance at the Command Nexus. " + eras);
+            Section("Counters",
+                "Lancers beat Striders. Striders beat Marksmen, Interceptors and Breakers. Interceptors beat Marksmen. Marksmen beat Troopers and Lancers. Breakers flatten buildings.");
             string missiles = "";
-            foreach (var k in Content.SiloMissiles)
-            {
-                var m = Content.Missile(k);
-                missiles += $"{m.displayName} {Fmt.Num(m.cost)}: {m.description}.  ";
-            }
-            Section("Missiles (right click a target)",
-                missiles + $"A blast returns land to nobody, kills the people on it and leaves fallout that doubles the cost of taking that ground for about a minute. " +
-                $"SAM launchers fire at missiles aimed within {Rules.SamRange:0} tiles of them.");
+            foreach (var k in Content.SiloMissiles) { var m = Content.Missile(k); missiles += m.displayName + " (" + m.cost + "): " + m.description + "  "; }
+            Section("Deterrence Era", "A Missile Silo arms one missile at a time and launches it anywhere. Turrets near the target may shoot it down. " + missiles);
             Section("The Tesseract",
-                $"It is not in every match: each one has a {Rules.TesseractSpawnChance * 100f:0}% chance. If it surfaces, everyone is told where. " +
-                $"Hold its tile for {Rules.TesseractHoldSeconds:0} seconds to claim one Dimensional Strike: no silo, no flight time, no interception.");
-            Section("Diplomacy (right click a rival)",
-                $"Alliances last {Rules.AllianceSeconds / 60f:0} minutes and stop you attacking each other. You can send allies troops or gold. " +
-                $"Breaking one early, or nuking an ally, makes you a TRAITOR for {Rules.TraitorSeconds:0} seconds: your defence is halved and nobody forgets.");
+                $"In {Rules.TesseractSpawnChance * 100f:0}% of matches a Tesseract appears near the centre. Hold it {Rules.TesseractHoldSeconds:0}s with no enemy beside it to claim one Dimensional Strike: instant, unstoppable, anywhere.");
             Section("Controls",
-                "Left click: attack  ·  Right click: order menu  ·  Drag or WASD / arrows: pan  ·  Wheel: zoom  ·  H: home  ·  Space: pause  ·  Esc: close / menu  ·  F1: this help.");
+                "Left click / drag: select  ·  Right click: move, gather, build, attack  ·  Letters on the command card are hotkeys  ·  Arrows or screen edge: pan  ·  Wheel: zoom  ·  H: Nexus  ·  .: idle Drone  ·  F10: menu");
 
             GUILayout.EndVertical();
             Px.RecordContent("help");
@@ -506,105 +493,6 @@ namespace Deterrence.UI
             Px.Header(title);
             Px.Label(body, TextStyle.Body);
             Px.Space(6f);
-        }
-
-        // ── Pause ─────────────────────────────────────────────────────────
-
-        void DrawPause(GameFlow flow)
-        {
-            var r = Px.FittedWindow("pause", 300f, H - 40f, true, 0f, 220f, W, H);
-            var inner = HudPaint.Window(r, "Paused", HudPaint.Magenta);
-            GUILayout.BeginArea(inner);
-            Px.PushWidth(inner.width);
-            GUILayout.BeginVertical();
-            if (Button("▶ Resume", -1f, null, HudPaint.Magenta)) Do(flow.TogglePauseMenu);
-            Px.Space();
-            if (Button("How to play", -1f))        Do(() => flow.helpOpen = true);
-            Px.Space();
-            if (Button("Restart match", -1f))      Do(flow.Restart);
-            Px.Space();
-            if (Button("Main menu", -1f))          Do(flow.ToMainMenu);
-            Px.Space();
-            if (Px.Button(Sfx.muted ? "Sound: off" : "Sound: on", -1f, TextStyle.Body.Bolded().Upper(), HudPaint.Cyan, !Sfx.muted))
-                Do(() => { Sfx.muted = !Sfx.muted; Sfx.Play(Sfx.Kind.Click); });
-            Px.Space(10f);
-            if (Button("Quit game", -1f, null, HudPaint.Bad)) Do(GameFlow.Quit);
-            GUILayout.EndVertical();
-            Px.RecordContent("pause");
-            Px.PopWidth();
-            GUILayout.EndArea();
-        }
-
-        // ── End of match ──────────────────────────────────────────────────
-
-        void DrawEnd(GameFlow flow)
-        {
-            var r = Px.FittedWindow("end", 860f, H - 30f, true, 0f, 460f, W, H);
-            var inner = HudPaint.Window(r, flow.playerWon ? "Victory" : "Defeat", flow.playerWon ? HudPaint.Good : HudPaint.Bad);
-            GUILayout.BeginArea(inner);
-            Px.PushWidth(inner.width);
-            bool scroll = Px.Overflowing("end", inner.height);
-            if (scroll) _endScroll = Px.BeginScroll(_endScroll);
-            GUILayout.BeginVertical();
-
-            var big = new TextStyle { scale = 4, bold = true, upper = true, tracking = 1, outline = true, outlineColor = HudPaint.Void, shade = true,
-                                      shadow = true, shadowColor = flow.playerWon ? HudPaint.Darken(HudPaint.Good, 0.6f) : HudPaint.Darken(HudPaint.Bad, 0.6f),
-                                      color = flow.playerWon ? HudPaint.Good : HudPaint.Bad, align = PixelFont.Align.Center };
-            Px.Label(flow.endHeadline, big);
-            Px.Space(6f);
-            Px.Label(flow.endDetail, TextStyle.Big.With(Color.white).Aligned(PixelFont.Align.Center));
-            Px.Label($"Match time {HUD.Clock(flow.endTime)}", TextStyle.Muted.Upper().Aligned(PixelFont.Align.Center));
-            Px.Space(8f);
-
-            var w = Match.Instance != null ? Match.Instance.world : null;
-            if (w != null)
-            {
-                Px.Header("Civilisations");
-                float[] cols = { 0f, 0.34f, 0.48f, 0.62f, 0.76f, 0.90f };
-                Row(cols, TextStyle.Muted.Upper(), HudPaint.Muted, "", "Land", "Peak", "Conquered", "Missiles", "Shot down");
-                var list = new List<Player>();
-                for (int i = 1; i < w.players.Count; i++) if (!w.players[i].IsBot) list.Add(w.players[i]);
-                list.Sort((a, b) => a.alive != b.alive ? (a.alive ? -1 : 1) : b.tiles != a.tiles ? b.tiles.CompareTo(a.tiles) : b.peakTiles.CompareTo(a.peakTiles));
-                foreach (var p in list)
-                {
-                    var c = HudPaint.Lighten(Col(p.colour), 0.4f);
-                    string name = (p.IsHuman ? "YOU — " : "") + p.name + (p.alive ? "" : "  (fallen)");
-                    Row(cols, p.IsHuman ? TextStyle.Strong : TextStyle.Body, p.alive ? c : HudPaint.Dim, name,
-                        (p.tiles * 100f / Mathf.Max(1, w.landTiles)).ToString("0.0") + "%",
-                        (p.peakTiles * 100f / Mathf.Max(1, w.landTiles)).ToString("0.0") + "%",
-                        p.tilesConquered.ToString(), p.missilesLaunched.ToString(), p.missilesIntercepted.ToString());
-                }
-                var ts = w.tesseract;
-                Px.Space(6f);
-                Px.Label(!ts.inMatch ? "No Tesseract surfaced in this match."
-                         : ts.claimed ? "The Tesseract was claimed by " + (w.P(ts.claimedBy) != null ? w.P(ts.claimedBy).name : "nobody") + "."
-                         : ts.present ? "The Tesseract was on the map, unclaimed." : "A Tesseract was still on its way when the match ended.",
-                         TextStyle.Body.With(HudPaint.Violet));
-            }
-
-            Px.Space(12f);
-            GUILayout.BeginHorizontal();
-            if (Button("▶ Play again", 0f, null, HudPaint.Magenta)) Do(flow.Restart);
-            Px.Space(8f);
-            if (Button("Main menu", 0f))   Do(flow.ToMainMenu);
-            Px.Space(8f);
-            if (Button("Quit", 0f, null, HudPaint.Bad)) Do(GameFlow.Quit);
-            GUILayout.FlexibleSpace();
-            GUILayout.EndHorizontal();
-
-            GUILayout.EndVertical();
-            Px.RecordContent("end");
-            if (scroll) Px.EndScroll();
-            Px.PopWidth();
-            GUILayout.EndArea();
-        }
-
-        static void Row(float[] cols, TextStyle st, Color c, params string[] cells)
-        {
-            var r = Px.Reserve(Px.Width, PixelText.CapHeight(st) + 6f);
-            if (Event.current.type != EventType.Repaint) return;
-            for (int i = 0; i < cells.Length && i < cols.Length; i++)
-                PixelText.Draw(new Vector2(r.x + r.width * cols[i], r.y + 2f), cells[i], st.With(c));
         }
     }
 }
