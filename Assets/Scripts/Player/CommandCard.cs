@@ -114,8 +114,7 @@ namespace Deterrence.Control
                         var buyCost = new Cost(); buyCost.exotic = MarketSystem.QuoteBuy(w, r, lot);
                         list.Add(new Command {
                             label = "Buy " + Fmt.Int(lot) + " " + shortName, iconText = "+" + shortName.Substring(0, 1), key = Key(buyKeys.Substring(i, 1)), cost = buyCost,
-                            description = "Pay " + Fmt.Int(buyCost.exotic) + " Exotic for " + Fmt.Int(lot) + " " + name + ".
-Price " + MarketSystem.Price(w, r).ToString("0.00")
+                            description = "Pay " + Fmt.Int(buyCost.exotic) + " Exotic for " + Fmt.Int(lot) + " " + name + ".\nPrice " + MarketSystem.Price(w, r).ToString("0.00")
                                         + " → " + MarketSystem.PriceAfter(w, r, lot).ToString("0.00") + " after your order. Every player trades on the same market.",
                             error = MarketSystem.TradeError(w, me, r, lot, true), run = () => MarketSystem.Buy(w, w.Human, r, lot) });
                     }
@@ -126,10 +125,39 @@ Price " + MarketSystem.Price(w, r).ToString("0.00")
                         float pay = MarketSystem.QuoteSell(w, r, lot);
                         list.Add(new Command {
                             label = "Sell " + Fmt.Int(lot) + " " + shortName, iconText = "-" + shortName.Substring(0, 1), key = Key(sellKeys.Substring(i, 1)),
-                            description = "Get " + Fmt.Int(pay) + " Exotic for " + Fmt.Int(lot) + " " + name + ".
-Price " + MarketSystem.Price(w, r).ToString("0.00")
+                            description = "Get " + Fmt.Int(pay) + " Exotic for " + Fmt.Int(lot) + " " + name + ".\nPrice " + MarketSystem.Price(w, r).ToString("0.00")
                                         + " → " + MarketSystem.PriceAfter(w, r, -lot).ToString("0.00") + " after your order. Every player trades on the same market.",
                             error = MarketSystem.TradeError(w, me, r, lot, false), run = () => MarketSystem.Sell(w, w.Human, r, lot) });
+                    }
+                }
+                if (b.kind == BuildingKind.Directorate)
+                {
+                    var dir = b;
+                    list.Add(new Command {
+                        label = "Recruit Agent", iconText = "AG", key = KeyCode.R, cost = Rules.AgentCost, seconds = Rules.AgentSeconds,
+                        description = "Agents run operations. Each starts with " + Fmt.Int(Rules.AgentStartCover) + " cover; every operation spends some. You have " + me.agents.Count + " of " + Rules.MaxAgents + ".",
+                        error = EspionageSystem.RecruitError(w, dir), run = () => EspionageSystem.Recruit(w, dir) });
+                    var target = SpyTarget(w, me);
+                    list.Add(new Command {
+                        label = "Target: " + (target != null ? target.name : "none"), iconText = "◎", key = KeyCode.T,
+                        description = "Choose which rival your operations aim at. Press again to cycle.",
+                        error = target == null ? "No rivals left." : null, run = () => { CycleTarget(w, w.Human); return null; } });
+                    var agent = EspionageSystem.IdleAgent(me);
+                    foreach (var op in Content.Ops)
+                    {
+                        var kind = op.kind;
+                        string odds = "";
+                        if (agent != null)
+                        {
+                            var t = op.selfTargeted ? me : target;
+                            odds = "\nSuccess " + Pct(EspionageSystem.SuccessChance(w, agent, op, t, agent.cover)) + (op.selfTargeted ? "" : "   Detection " + Pct(EspionageSystem.DetectChance(w, agent, op, t, agent.cover)))
+                                 + "   Cover cost " + Fmt.Int(op.coverCost) + " (" + agent.Name + " has " + Fmt.Int(agent.cover) + ")";
+                        }
+                        list.Add(new Command {
+                            label = op.displayName, description = op.description + odds, key = Key(op.hotkey), iconText = OpGlyph(kind),
+                            cost = op.cost, seconds = op.seconds,
+                            error = EspionageSystem.LaunchError(w, me, kind, target != null ? target.id : -1),
+                            run = () => { var tt = SpyTarget(w, w.Human); return EspionageSystem.Launch(w, w.Human, kind, tt != null ? tt.id : -1); } });
                     }
                 }
                 if (b.kind == BuildingKind.Silo)
@@ -158,6 +186,37 @@ Price " + MarketSystem.Price(w, r).ToString("0.00")
             label = "Dimensional Strike", key = KeyCode.X, iconText = "◆", toggled = true,
             description = Content.Missile(MissileKind.Dimensional).description,
             run = () => { cmd.BeginTarget(Commander.Mode.Dimensional); return null; } };
+
+        /// <summary>The rival the human's operations aim at; falls back to the first living rival.</summary>
+        public static Player SpyTarget(World w, Player me)
+        {
+            var t = w.P(me.spyTarget);
+            if (t != null && t != me && t.alive) return t;
+            foreach (var p in w.players) if (p != me && p.alive) { me.spyTarget = p.id; return p; }
+            return null;
+        }
+
+        static void CycleTarget(World w, Player me)
+        {
+            int n = w.players.Count;
+            for (int i = 1; i <= n; i++)
+            {
+                var p = w.players[((me.spyTarget < 0 ? 0 : me.spyTarget) + i) % n];
+                if (p != me && p.alive) { me.spyTarget = p.id; return; }
+            }
+        }
+
+        static string Pct(float v) => Mathf.RoundToInt(v * 100f) + "%";
+
+        static string OpGlyph(OpKind k)
+        {
+            switch (k)
+            {
+                case OpKind.StealExotic: return "EX"; case OpKind.IndustrialEspionage: return "IE";
+                case OpKind.Sabotage: return "SB"; case OpKind.MoveMarket: return "MM";
+                case OpKind.Disinformation: return "DI"; default: return "CS";
+            }
+        }
 
         static string TechGlyph(TechKind k)
         {

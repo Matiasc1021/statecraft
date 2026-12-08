@@ -19,6 +19,7 @@ namespace Deterrence.Sim
                 if (b.dead || !b.complete || b.queue.Count == 0) { if (!b.dead) b.housed = false; continue; }
                 var item = b.queue[0];
                 var p = w.P(b.owner);
+                if (b.sabotagedUntil > w.Time) continue;   // espionage: halted
                 if (item.kind == QueueKind.Unit && p.pop >= p.popCap)
                 {
                     b.housed = true; p.housed = true;
@@ -40,6 +41,7 @@ namespace Deterrence.Sim
                 case QueueKind.Unit:    return Content.Unit((UnitKind)item.id).trainSeconds;
                 case QueueKind.Tech:    return Content.Tech((TechKind)item.id).seconds;
                 case QueueKind.Era:     return Content.EraOf((Era)item.id).seconds;
+                case QueueKind.Agent:   return Rules.AgentSeconds;
                 default:                return Content.Missile((MissileKind)item.id).armSeconds;
             }
         }
@@ -101,6 +103,12 @@ namespace Deterrence.Sim
                     if (p.era == Era.Deterrence) p.eraTime4 = w.Time;
                     w.Fx(new FxEvent { kind = FxKind.Completed, sourceId = b.id, owner = b.owner, x = b.x, z = b.z, variant = 1000 + item.id });
                     w.Post(SimChannel.Era, p.name + " has entered the " + Content.EraOf(p.era).displayName + ".", -1, p.IsHuman, b.x, b.z);
+                    break;
+                }
+                case QueueKind.Agent:
+                {
+                    EspionageSystem.AddAgent(w, p);
+                    w.Post(SimChannel.Espionage, "A new Agent has joined the Directorate.", p.id, false, b.x, b.z);
                     break;
                 }
                 case QueueKind.Missile:

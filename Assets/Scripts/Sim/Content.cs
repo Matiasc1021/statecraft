@@ -69,6 +69,40 @@ namespace Deterrence.Sim
         public const float MinPressureMul        = 0.25f;
         public const float MaxPressureMul        = 4.0f;
         public const int   MarketHistory         = 180;     // samples kept for the price chart (one per second)
+
+        // ── Espionage (Directorate) ──────────────────────────────────────
+        //   success  = base + (skill-50)×SkillWeight + cover/100×CoverSuccess − security×SecurityWeight
+        //   detected = base + security×SecurityDetect − cover/100×CoverStealth
+        // Rolled independently, both clamped. A blown op (failed AND detected) may burn the agent.
+        public static readonly Cost AgentCost    = new Cost(0, 0, 50, 100);
+        public const float AgentSeconds          = 30f;
+        public const int   MaxAgents             = 3;
+        public const float AgentStartCover       = 100f;
+        public const float SkillWeight           = 0.006f;
+        public const float CoverSuccessWeight    = 0.15f;
+        public const float SecurityWeight        = 0.004f;
+        public const float SecurityDetectWeight  = 0.003f;
+        public const float CoverStealthWeight    = 0.25f;
+        public const float BurnChanceOnBlown     = 0.45f;
+        public const float SecurityPerDirectorate = 20f;
+        public const float SecurityPerTurret     = 4f;
+        public const float TurretSecurityCap     = 20f;
+        public const float SweepSecurity         = 25f;
+        public const float SweepSeconds          = 180f;
+        public const float SweepCatchChance      = 0.35f;
+        public const float StealShare            = 0.30f;   // of the target's Exotic
+        public const float StealMax              = 250f;
+        public const float SabotageSeconds       = 60f;
+        public const float MarketShock           = -0.25f;
+        public const float DisinfoSeconds        = 120f;
+        public const float DisinfoBias           = 0.45f;   // their estimates of you are off by this share
+
+        // ── Intel ─────────────────────────────────────────────────────────
+        // How wrong your picture of a rival is grows with the age of your last look.
+        public const float IntelBaseError        = 0.10f;
+        public const float IntelErrorPerSecond   = 0.004f;
+        public const float IntelMaxError         = 0.60f;
+        public const float IntelScoutRange       = 12f;     // a unit this close to a rival building refreshes intel on them
     }
 
     /// <summary>
@@ -83,7 +117,8 @@ namespace Deterrence.Sim
         public static readonly List<DifficultyDef> Difficulties = new List<DifficultyDef>();
 
         public static readonly UnitDef[]     Units     = new UnitDef[8];
-        public static readonly BuildingDef[] Buildings = new BuildingDef[14];
+        public static readonly BuildingDef[] Buildings = new BuildingDef[15];
+        public static readonly OpDef[]       Ops       = new OpDef[6];
         public static readonly NodeDef[]     Nodes     = new NodeDef[4];
         public static readonly TechDef[]     Techs     = new TechDef[9];
         public static readonly EraDef[]      Eras      = new EraDef[4];
@@ -211,6 +246,8 @@ namespace Deterrence.Sim
             var silo = B(BuildingKind.Silo, "Missile Silo", "Arms Tactical, Hydrogen and MIRV missiles. Launch anywhere on the map.", "N",
               new Cost(0, 400, 300, 400), 80f, Era.Deterrence, 3, hp: 2000, armor: 4);
             silo.maxPerPlayer = Rules.MaxSilos; silo.sight = 8f;
+            B(BuildingKind.Directorate, "Intelligence Directorate", "Recruits Agents and runs espionage operations. Every Directorate raises your security.", "J",
+              new Cost(0, 150, 50, 50), 45f, Era.Expansion, 3, hp: 1100, armor: 2).requires = BuildingKind.Barracks;
             B(BuildingKind.Exchange, "Commodity Exchange", "Buy and sell Biomass, Alloy and Energy for Exotic Matter. Your own trades move the price.", "K",
               new Cost(0, 175, 0, 0), 40f, Era.Expansion, 3, hp: 1200, armor: 2);
 
@@ -224,6 +261,20 @@ namespace Deterrence.Sim
             T(TechKind.Hydroponics,   "Hydroponics",    "+15% Biomass gathering; new Farms hold +100.", "Q", new Cost(75, 75, 0, 0), 25f, Era.Expansion, BuildingKind.BioDome);
             T(TechKind.CargoFrames,   "Cargo Frames",   "Drones carry 4 more per trip.",      "W", new Cost(100, 0, 50, 0), 30f, Era.Expansion, BuildingKind.Nexus);
             T(TechKind.Overclock,     "Overclock",      "+10% gathering of every resource.",  "E", new Cost(200, 0, 150, 0), 40f, Era.Industrial, BuildingKind.Nexus);
+
+            // ── Espionage operations ──────────────────────────────────────
+            Op(OpKind.StealExotic, "Exfiltrate Exotic", "Steal 30% of the target's Exotic Matter (up to 250).", "Q",
+               new Cost(0, 0, 60, 40), 40f, 0.55f, 0.30f, 15f, Era.Expansion);
+            Op(OpKind.IndustrialEspionage, "Industrial Espionage", "Copy one technology the target has and you lack.", "W",
+               new Cost(0, 0, 120, 80), 60f, 0.40f, 0.35f, 25f, Era.Expansion);
+            Op(OpKind.Sabotage, "Sabotage", "Halt one of the target's production buildings for 60s.", "E",
+               new Cost(0, 50, 80, 40), 45f, 0.50f, 0.40f, 20f, Era.Expansion);
+            Op(OpKind.MoveMarket, "Move the Market", "Crash the price of whatever the target holds most of by 25%.", "A",
+               new Cost(0, 0, 60, 120), 30f, 0.60f, 0.25f, 15f, Era.Industrial);
+            Op(OpKind.Disinformation, "Plant Disinformation", "For 120s the target's estimates of you are badly wrong.", "S",
+               new Cost(0, 0, 80, 60), 35f, 0.60f, 0.20f, 10f, Era.Expansion);
+            Op(OpKind.CounterSweep, "Counter-Intelligence Sweep", "+25 security for 180s; may catch agents already working against you.", "D",
+               new Cost(0, 0, 100, 0), 20f, 0.90f, 0f, 0f, Era.Expansion).selfTargeted = true;
 
             // ── Eras ──────────────────────────────────────────────────────
             Eras[0] = new EraDef { era = Era.Colony,     displayName = "Colony Era",     roman = "I" };
@@ -272,6 +323,14 @@ namespace Deterrence.Sim
             return d;
         }
 
+        static OpDef Op(OpKind k, string name, string desc, string hotkey, Cost cost, float secs, float success, float detect, float coverCost, Era era)
+        {
+            var d = new OpDef { kind = k, displayName = name, description = desc, hotkey = hotkey, cost = cost, seconds = secs,
+                                baseSuccess = success, baseDetection = detect, coverCost = coverCost, era = era };
+            Ops[(int)k] = d;
+            return d;
+        }
+
         static TechDef T(TechKind k, string name, string desc, string hotkey, Cost cost, float secs, Era era, BuildingKind at)
         {
             var d = new TechDef { kind = k, displayName = name, description = desc, hotkey = hotkey, cost = cost, seconds = secs, era = era, at = at };
@@ -287,6 +346,7 @@ namespace Deterrence.Sim
         public static TechDef     Tech(TechKind k)         => Techs[(int)k];
         public static EraDef      EraOf(Era e)             => Eras[(int)e];
         public static MissileDef  Missile(MissileKind k)   => Missiles[(int)k];
+        public static OpDef       Operation(OpKind k)      => Ops[(int)k];
 
         public static CivDef Civ(string id)
         {
@@ -327,7 +387,7 @@ namespace Deterrence.Sim
         {
             BuildingKind.Habitat, BuildingKind.Refinery, BuildingKind.Extractor, BuildingKind.BioDome, BuildingKind.Farm,
             BuildingKind.Barracks, BuildingKind.Range, BuildingKind.MechBay, BuildingKind.Armory, BuildingKind.Turret,
-            BuildingKind.Foundry, BuildingKind.Exchange, BuildingKind.Nexus, BuildingKind.Silo,
+            BuildingKind.Foundry, BuildingKind.Exchange, BuildingKind.Directorate, BuildingKind.Nexus, BuildingKind.Silo,
         };
 
         /// <summary>Resources the Exchange trades, in command-card order. Exotic is the currency.</summary>

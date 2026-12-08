@@ -7,7 +7,7 @@ namespace Deterrence.Visuals
 {
     /// <summary>
     /// ── BUILDING MODELS ─────────────────────────────────────────────────
-    /// Fourteen structures in one architectural language: dark armoured plinths,
+    /// Fifteen structures in one architectural language: dark armoured plinths,
     /// light hull plating with seams that glow in the civilisation's colour,
     /// team-painted trim and lit glass. Moving parts (the Nexus ring, the
     /// extractor drill, turret heads, the silo's missile) are separate parts so
@@ -258,6 +258,23 @@ namespace Deterrence.Visuals
                     BoxC(head, Slot.TeamGlow, new Vector3(0f, 0.25f, 0.455f), new Vector3(0.3f, 0.06f, 0.01f));
                     m.head = Make("TurretHead", head, new Vector3(0f, 1.18f, 0f));
                     m.height = 1.7f;
+                    break;
+                }
+                case BuildingKind.Directorate:
+                {
+                    // A windowless block with a single dark glass band and a turning sensor mast.
+                    Block(mb, Slot.Dark, new Vector3(0f, 0.18f, 0f), new Vector3(2.5f, 1.5f, 2.5f));
+                    BoxC(mb, Slot.Glass, new Vector3(0f, 1.2f, 1.26f), new Vector3(2.1f, 0.18f, 0.03f));
+                    BoxC(mb, Slot.TeamGlow, new Vector3(0f, 0.5f, 1.26f), new Vector3(0.7f, 0.06f, 0.02f));
+                    Block(mb, Slot.Hull, new Vector3(0f, 1.68f, -0.2f), new Vector3(1.4f, 0.5f, 1.4f));
+                    BoxC(mb, Slot.Team, new Vector3(0f, 1.95f, -0.2f), new Vector3(1.45f, 0.08f, 1.45f));
+                    mb.Beam(S(Slot.Metal), new Vector3(0f, 2.18f, -0.2f), new Vector3(0f, 3.4f, -0.2f), 0.05f);
+                    var mast = new MeshBuilder();
+                    mast.Beam(S(Slot.Metal), new Vector3(-0.5f, 0f, 0f), new Vector3(0.5f, 0f, 0f), 0.04f);
+                    BoxC(mast, Slot.Glow, new Vector3(0.5f, 0.06f, 0f), new Vector3(0.12f, 0.12f, 0.12f));
+                    BoxC(mast, Slot.Dark, new Vector3(-0.5f, 0.06f, 0f), new Vector3(0.12f, 0.12f, 0.12f));
+                    m.spinner = Make("Mast", mast, new Vector3(0f, 3.3f, -0.2f)); m.spinRate = 40f;
+                    m.height = 3.5f;
                     break;
                 }
                 case BuildingKind.Exchange:

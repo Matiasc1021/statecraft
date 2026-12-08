@@ -16,6 +16,7 @@ namespace Deterrence.Sim
         public int   nextWaveTick;
         public int   scoutLeg;
         public float wantArmy = 10f;
+        public int   nextOpTick = 3000;   // no operations in the first five minutes
     }
 
     /// <summary>
@@ -117,6 +118,7 @@ namespace Deterrence.Sim
                 Want(w, p, nexus, BuildingKind.MechBay, 1);
                 Want(w, p, nexus, BuildingKind.Armory, 1);
                 if (_drones.Count >= 20) Want(w, p, nexus, BuildingKind.Exchange, 1);
+                if (_drones.Count >= 24) Want(w, p, nexus, BuildingKind.Directorate, 1);
                 if (_drones.Count >= 24) Want(w, p, nexus, BuildingKind.Turret, 1 + era - 1);
             }
             if (p.era >= Era.Industrial)
@@ -129,6 +131,7 @@ namespace Deterrence.Sim
 
             // ── 5b. Market: cover shortages with Exotic, dump big surpluses ──
             Trade(w, p);
+            Spy(w, p);
 
             // ── 6. Research ───────────────────────────────────────────────
             foreach (var b in w.buildings)
@@ -566,6 +569,44 @@ namespace Deterrence.Sim
                 Orders.MoveOne(u, x, z, false);
             }
         }
+        /// <summary>
+        /// Espionage: keep two Agents, sweep when caught recently, otherwise hit the
+        /// strongest rival with whatever hurts them most right now. Same orders as
+        /// the player's Directorate buttons.
+        /// </summary>
+        static void Spy(World w, Player p)
+        {
+            if (p.buildingCount[(int)BuildingKind.Directorate] == 0) return;
+            foreach (var b in w.buildings)
+            {
+                if (b.owner != p.id || b.kind != BuildingKind.Directorate || !b.complete) continue;
+                if (EspionageSystem.AgentsAndQueued(w, p) < 2) EspionageSystem.Recruit(w, b);
+                break;
+            }
+            if (w.tick < p.ai.nextOpTick || EspionageSystem.IdleAgent(p) == null) return;
+            p.ai.nextOpTick = w.tick + (int)(90f / Math.Max(0.2f, w.difficulty.aiAggression) * 10f) / 2;
+
+            if (w.tick - p.lastCaughtTick < 1200 && p.sweepUntil <= w.Time
+                && EspionageSystem.Launch(w, p, OpKind.CounterSweep, p.id) == null) return;
+
+            Player target = null; float best = -1f;
+            foreach (var o in w.players)
+            {
+                if (o == p || !o.alive) continue;
+                float score = o.stock.exotic + o.pop * 10f + (int)o.era * 300f + (o.IsHuman ? 200f : 0f);
+                if (score > best) { best = score; target = o; }
+            }
+            if (target == null) return;
+            OpKind pick;
+            float roll = w.rng.Next();
+            if (target.stock.exotic > 300f && roll < 0.45f) pick = OpKind.StealExotic;
+            else if (p.era >= Era.Industrial && p.buildingCount[(int)BuildingKind.Exchange] > 0 && roll < 0.6f) pick = OpKind.MoveMarket;
+            else if (roll < 0.8f) pick = OpKind.Sabotage;
+            else pick = OpKind.IndustrialEspionage;
+            if (EspionageSystem.Launch(w, p, pick, target.id) != null)
+                EspionageSystem.Launch(w, p, OpKind.Sabotage, target.id);
+        }
+
         /// <summary>
         /// One trade per decision at most. Buys a resource the AI is short of when it
         /// has Exotic to spare, and sells a large surplus when the price is good. It

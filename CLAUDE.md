@@ -19,7 +19,10 @@ distinctive systems are being ported back in as plain-C# sim systems:
 
 - **Commodity market** (`Sim/MarketSystem.cs`, the Commodity Exchange building):
   Bio, Alloy and Energy trade against Exotic on shared, pressure-driven prices.
-- **Espionage and fuzzy rival intel**: planned next.
+- **Espionage** (`Sim/EspionageSystem.cs`, the Intelligence Directorate): Agents
+  with cover and skill run six operations; success and detection roll separately.
+- **Rival intel** (`Sim/IntelSystem.cs`): rival numbers are estimates whose error
+  grows with the age of your last look; Disinformation biases them silently.
 
 Definition of done: the sim compiles and runs under Mono (below), the full
 project compiles against the real Unity assemblies, it has been run in Unity,
@@ -98,6 +101,8 @@ UI file that touches tile terrain needs the same line.
 | Unit orders, building, training, research, Eras | `Sim/Orders.cs`, `Sim/ProductionSystem.cs` |
 | Movement, gathering, combat | `Sim/UnitSystem.cs`, `Sim/Pathfinder.cs` |
 | Commodity market (Exchange) | `Sim/MarketSystem.cs` |
+| Espionage operations, agents, security | `Sim/EspionageSystem.cs` |
+| How wrong rival estimates are | `Sim/IntelSystem.cs` |
 | Missiles, interception, Tesseract | `Sim/MissileSystem.cs` |
 | What the AI prioritises, victory | `Sim/AISystem.cs` — the *order* of the checks is the strategy |
 | Tick order, sim → feed, end of match | `Core/Match.cs`, `Core/SimClock.cs` |
@@ -132,6 +137,6 @@ UI file that touches tile terrain needs the same line.
 
 Single-player AoE2-style match: title, setup (civ, map, difficulty), play, end
 report. All-AI 30-minute test matches run without errors on every map. The
-Commodity Exchange is in; espionage and rival intel from Statecraft are next.
+Statecraft's Commodity Exchange, espionage and rival intel are ported in.
 Not implemented: multiplayer, save/load. No art assets: everything on screen is
 generated in code.

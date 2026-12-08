@@ -99,6 +99,9 @@ namespace Deterrence.Sim
         // Silo
         public int          loaded = -1;             // MissileKind, -1 = empty
 
+        // Espionage: production halts while sabotaged.
+        public float        sabotagedUntil;          // match time
+
         public override float Radius => size * 0.5f;
         public float MinX => cx;
         public float MinZ => cz;
@@ -160,14 +163,23 @@ namespace Deterrence.Sim
 
         // Counts rebuilt every tick by the production pass.
         public readonly int[] unitCount     = new int[8];
-        public readonly int[] buildingCount = new int[14];   // complete only
-        public readonly int[] foundationCount = new int[14];
+        public readonly int[] buildingCount = new int[15];   // complete only
+        public readonly int[] foundationCount = new int[15];
 
         // Stats for the end screen.
         public Cost  gathered;
         public int   unitsTrained, unitsLost, kills, buildingsBuilt, buildingsLost, missilesLaunched;
         public float eraTime2, eraTime3, eraTime4;
-        public float exoticFromMarket;   // net Exotic earned (+) or spent (-) on the Exchange
+        public float exoticFromMarket;
+        public int   opsRun, opsSucceeded, opsDetected, opsCaught;   // espionage, as attacker / as defender
+
+        // ── Espionage ─────────────────────────────────────────────────────
+        public readonly List<Agent> agents = new List<Agent>();
+        public int   spyTarget = -1;            // rival the Directorate's operations aim at
+        public float sweepUntil;                // counter-intelligence sweep active until this match time
+        public int   lastCaughtTick = -99999;   // last time we caught a hostile agent
+        /// <summary>Intel on each rival, indexed by player id. Built lazily by IntelSystem.</summary>
+        public readonly List<IntelRecord> intel = new List<IntelRecord>();   // net Exotic earned (+) or spent (-) on the Exchange
         public float eliminatedAt;
 
         public AIBrain ai;

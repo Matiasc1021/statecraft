@@ -19,7 +19,7 @@ namespace Deterrence.Sim
     {
         Nexus = 0, Habitat = 1, Refinery = 2, Extractor = 3, BioDome = 4, Farm = 5,
         Barracks = 6, Range = 7, MechBay = 8, Armory = 9, Foundry = 10, Turret = 11, Silo = 12,
-        Exchange = 13,
+        Exchange = 13, Directorate = 14,
     }
 
     /// <summary>Natural resource nodes on the map. Farms are buildings that act as Bio nodes.</summary>
@@ -39,10 +39,13 @@ namespace Deterrence.Sim
 
     public enum Difficulty { Easy, Normal, Hard }
 
-    public enum SimChannel { Economy, Military, Era, Tesseract, System }
+    public enum SimChannel { Economy, Military, Era, Tesseract, System, Espionage }
 
     /// <summary>What a production slot is making.</summary>
-    public enum QueueKind { Unit, Tech, Era, Missile }
+    public enum QueueKind { Unit, Tech, Era, Missile, Agent }
+
+    /// <summary>Espionage operations, run by an Agent from a Directorate.</summary>
+    public enum OpKind { StealExotic = 0, IndustrialEspionage = 1, Sabotage = 2, MoveMarket = 3, Disinformation = 4, CounterSweep = 5 }
 
     // ── Small value types ─────────────────────────────────────────────────
 
@@ -219,5 +222,22 @@ namespace Deterrence.Sim
         public float  aiDecisionSeconds = 2f;
         public float  aiFirstAttackSeconds = 480f;
         public float  aiAggression = 0.5f;
+    }
+
+    /// <summary>
+    /// One espionage operation. Success and detection are rolled independently,
+    /// so there are four outcomes: clean success, loud success, quiet failure and
+    /// a blown operation. See EspionageSystem.
+    /// </summary>
+    public class OpDef
+    {
+        public OpKind kind;
+        public string displayName, description, hotkey;
+        public Cost   cost;
+        public float  seconds;
+        public float  baseSuccess, baseDetection;
+        public float  coverCost;          // cover the agent loses whatever happens
+        public Era    era;
+        public bool   selfTargeted;
     }
 }

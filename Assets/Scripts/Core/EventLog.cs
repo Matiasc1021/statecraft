@@ -3,7 +3,7 @@ using UnityEngine;
 
 namespace Deterrence.Core
 {
-    public enum LogChannel { Economy, Tesseract, Military, Era, System }
+    public enum LogChannel { Economy, Tesseract, Military, Era, System, Espionage }
 
     public struct LogEntry
     {
@@ -66,6 +66,7 @@ namespace Deterrence.Core
                 case LogChannel.Tesseract: return new Color(0.72f, 0.55f, 0.95f);
                 case LogChannel.Military:  return new Color(0.95f, 0.45f, 0.40f);
                 case LogChannel.Era:       return new Color(0.50f, 0.85f, 0.95f);
+                case LogChannel.Espionage: return new Color(0.55f, 0.95f, 0.60f);
                 default:                   return Color.white;
             }
         }

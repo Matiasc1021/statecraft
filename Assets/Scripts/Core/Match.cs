@@ -84,6 +84,7 @@ namespace Deterrence.Core
                 case SimChannel.Military:  c = LogChannel.Military;  break;
                 case SimChannel.Era:       c = LogChannel.Era;       break;
                 case SimChannel.Tesseract: c = LogChannel.Tesseract; break;
+                case SimChannel.Espionage: c = LogChannel.Espionage; break;
                 default:                   c = LogChannel.System;    break;
             }
             EventLog.Post(c, e.text, e.audience, null, e.x, e.z);

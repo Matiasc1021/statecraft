@@ -29,6 +29,8 @@ namespace Deterrence.Sim
             w.tick++;
             ProductionSystem.Tick(w);
             MarketSystem.Tick(w);
+            EspionageSystem.Tick(w);
+            IntelSystem.Tick(w);
             UnitSystem.Tick(w);
             MissileSystem.Tick(w);
             TesseractSystem.Tick(w);

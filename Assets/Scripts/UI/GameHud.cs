@@ -380,12 +380,28 @@ namespace Deterrence.UI
                     string col = dev > 0.15f ? "#ff8060" : dev < -0.15f ? "#60d0ff" : "#d8d8d8";
                     info += "   <color=" + col + ">" + Content.ResShort[(int)r] + " " + MarketSystem.Price(_w, r).ToString("0.00") + " (" + Rules.MarketBasePrice[(int)r].ToString("0.0") + ")</color>";
                 }
-                if (b.owner == _w.humanId) info += "
-Net Exotic from trading this match: " + (_w.Human.exoticFromMarket >= 0f ? "+" : "") + Fmt.Int(_w.Human.exoticFromMarket);
+                if (b.owner == _w.humanId) info += "\nNet Exotic from trading this match: " + (_w.Human.exoticFromMarket >= 0f ? "+" : "") + Fmt.Int(_w.Human.exoticFromMarket);
+            }
+            if (b.kind == BuildingKind.Directorate && b.owner == _w.humanId)
+            {
+                var me = _w.Human;
+                info = "Security " + Fmt.Int(EspionageSystem.Security(_w, me)) + (me.sweepUntil > _w.Time ? " (sweep active)" : "") + "   Agents:";
+                if (me.agents.Count == 0) info += " none";
+                foreach (var ag in me.agents)
+                    info += "   " + ag.Name + " cover " + Fmt.Int(ag.cover) + (ag.busy ? " — " + Content.Operation(ag.op).displayName + " " + Mathf.CeilToInt(ag.secondsLeft) + "s" : "");
+                foreach (var rival in _w.players)
+                {
+                    if (rival == me || !rival.alive) continue;
+                    float age = IntelSystem.AgeSeconds(_w, me, rival.id);
+                    info += "\n" + rival.name + ": Exotic " + IntelSystem.Exotic(_w, me, rival) + "  Army " + IntelSystem.Army(_w, me, rival)
+                          + "  Drones " + IntelSystem.Drones(_w, me, rival) + (float.IsInfinity(age) ? "  (never seen)" : "  (intel " + Mathf.RoundToInt(age) + "s old)");
+                }
             }
             if (b.def.attack > 0) info += "\nAttack " + b.def.attack + "  Range " + b.def.range + "  Armor " + b.def.armor;
-            HdSkin.Label(new Rect(x, y, w, 42f * S), info, 14f, HdSkin.Muted, false, TextAnchor.UpperLeft, true);
-            y += 46f * S;
+            if (b.sabotagedUntil > _w.Time) info = "<color=#ff6060>OFFLINE — sabotaged, back in " + Mathf.CeilToInt(b.sabotagedUntil - _w.Time) + "s.</color>\n" + info;
+            float infoH = Mathf.Max(42f, info.Split('\n').Length * 18f) * S;   // the Directorate's intel table runs to several lines
+            HdSkin.Label(new Rect(x, y, w, infoH), info, 14f, HdSkin.Muted, false, TextAnchor.UpperLeft, true);
+            y += infoH + 4f * S;
             if (b.owner != _w.humanId) return;
             // Queue.
             float qs = 46f * S;
@@ -397,7 +413,7 @@ Net Exotic from trading this match: " + (_w.Human.exoticFromMarket >= 0f ? "+" :
                 HdSkin.ButtonBg(qr, hover ? HdSkin.ButtonState.Hover : HdSkin.ButtonState.Normal);
                 Texture2D qi = q.kind == QueueKind.Unit ? IconFactory.Unit((UnitKind)q.id) : null;
                 if (qi != null) GUI.DrawTexture(new Rect(qr.x + 3, qr.y + 3, qr.width - 6, qr.height - 6), qi);
-                else HdSkin.Label(qr, q.kind == QueueKind.Era ? Content.EraOf((Era)q.id).roman : q.kind == QueueKind.Missile ? "▲" : "T", 18f, HdSkin.Accent, true, TextAnchor.MiddleCenter);
+                else HdSkin.Label(qr, q.kind == QueueKind.Era ? Content.EraOf((Era)q.id).roman : q.kind == QueueKind.Missile ? "▲" : q.kind == QueueKind.Agent ? "AG" : "T", 18f, HdSkin.Accent, true, TextAnchor.MiddleCenter);
                 if (i == 0) HdSkin.Bar(new Rect(qr.x + 3f * S, qr.yMax - 7f * S, qr.width - 6f * S, 4f * S), b.queueTime / ProductionSystem.Seconds(me, q), HdSkin.Accent);
                 if (hover)
                 {

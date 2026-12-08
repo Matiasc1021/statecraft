@@ -102,8 +102,8 @@ namespace Deterrence.UI
             HdSkin.Label(new Rect(r.x, r.y + 20f * S, w, 60f * S), flow.playerWon ? "VICTORY" : "DEFEAT", 54f, flow.playerWon ? HdSkin.Gold : HdSkin.Bad, true, TextAnchor.MiddleCenter);
             HdSkin.Label(new Rect(r.x, r.y + 84f * S, w, 28f * S), flow.endHeadline + " — " + flow.endDetail + "  (" + Fmt.Time(flow.endTime) + ")", 18f, HdSkin.Ink, false, TextAnchor.MiddleCenter);
 
-            string[] cols = { "Civilisation", "Era", "Gathered", "Trained", "Lost", "Kills", "Built", "Missiles", "Result" };
-            float[] widths = { 0.2f, 0.07f, 0.14f, 0.09f, 0.08f, 0.08f, 0.08f, 0.09f, 0.17f };
+            string[] cols = { "Civilisation", "Era", "Gathered", "Trained", "Lost", "Kills", "Built", "Missiles", "Spy ops", "Trading", "Result" };
+            float[] widths = { 0.18f, 0.06f, 0.11f, 0.08f, 0.07f, 0.07f, 0.07f, 0.08f, 0.08f, 0.08f, 0.12f };
             float tx = r.x + 30f * S, tw = w - 60f * S, y = r.y + 136f * S;
             float cx = tx;
             for (int i = 0; i < cols.Length; i++) { HdSkin.Label(new Rect(cx, y, widths[i] * tw, 24f * S), cols[i].ToUpperInvariant(), 13f, HdSkin.Muted, true); cx += widths[i] * tw; }
@@ -114,7 +114,7 @@ namespace Deterrence.UI
                 var c = Color.Lerp(ArtKit.Col(p.colour), Color.white, 0.35f);
                 float total = p.gathered.bio + p.gathered.alloy + p.gathered.energy + p.gathered.exotic;
                 string result = p.alive ? (p.id == _w.winnerId ? "Winner" : "Standing") : p.resigned ? "Resigned " + Fmt.Time(p.eliminatedAt) : "Eliminated " + Fmt.Time(p.eliminatedAt);
-                string[] vals = { p.name + (p.IsHuman ? " (you)" : ""), Content.EraOf(p.era).roman, Fmt.Int(total), p.unitsTrained.ToString(), p.unitsLost.ToString(), p.kills.ToString(), p.buildingsBuilt.ToString(), p.missilesLaunched.ToString(), result };
+                string[] vals = { p.name + (p.IsHuman ? " (you)" : ""), Content.EraOf(p.era).roman, Fmt.Int(total), p.unitsTrained.ToString(), p.unitsLost.ToString(), p.kills.ToString(), p.buildingsBuilt.ToString(), p.missilesLaunched.ToString(), p.opsSucceeded + "/" + p.opsRun, (p.exoticFromMarket >= 0f ? "+" : "") + Fmt.Int(p.exoticFromMarket), result };
                 for (int i = 0; i < vals.Length; i++) { HdSkin.Label(new Rect(cx, y, widths[i] * tw, 26f * S), vals[i], 16f, i == 0 ? c : HdSkin.Ink, i == 0); cx += widths[i] * tw; }
                 y += 32f * S;
             }
